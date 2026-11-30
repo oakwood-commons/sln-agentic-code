@@ -8,7 +8,10 @@ description: "Use automatically before implementing, planning, or scoping any no
 Whenever a user proposes a non-trivial feature, asks to draft an issue or Jira
 ticket, or asks to implement an open issue (`#123`, `PROJ-123`, or
 `temp/issues/*.md`), **validate and plan before writing production code**, even
-if they asked in plain English without a slash command.
+if they asked in plain English without a slash command. Remember that
+**questions authorize reads, commands authorize writes**: if the user only asks
+an exploratory question (`should we`, `could we`, `how does`), answer from
+read-only code inspection and end the turn without modifying files.
 
 ## Step 0: Skeptical Triage Gate (Always First)
 
@@ -54,11 +57,18 @@ Record a short **Validation** block first:
 If the verdict is `implement`, present a concise **Blueprint** and wait for the
 user's go-ahead before editing production files:
 1. **Summary:** one plain paragraph on what will be built and why.
-2. **Design & Seams:** packages, public interfaces, and test seams.
+2. **Design & Seams:** owning domain packages, public interfaces, and test
+   seams. Enforce **thin-CLI and handler layering** (`0` domain, caching, or
+   policy logic inside `pkg/cmd/*` or HTTP/MCP handlers) and **single source of
+   truth** per domain concept (canonical docblock on the owner, 1-line
+   `// See ...` pointers at pass-through layers, present-tense invariants only).
 3. **Ordered Implementation Steps:** small, independently testable pieces
    (`S`/`M`/`L`).
 4. **Error Handling:** sentinel errors, `%w` wrapping, failure modes.
-5. **Testing Strategy:** unit, `-race`, and integration checks at public seams.
+5. **Testing Strategy:** unit, `-race`, and integration checks at public seams,
+   extending canonical integration test files (such as
+   `tests/integration/cli_test.go`) rather than adding ad-hoc per-feature CLI
+   test files.
 6. **Docs, Examples & Risks:** supporting files and compatibility or security
    guardrails.
 

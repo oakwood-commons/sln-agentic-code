@@ -54,10 +54,21 @@ outcomes are **Merge-Ready (`DONE`)**, **Pause for Human Decision**, or
 | **Actionable-Mechanical** | Bounded bug, missing nil/error check, missing test, security scanner fix | **Auto:** fix locally, batch into **one** verified commit + push + PR body sync |
 | **Actionable-Design / Ambiguous** | Public API shape, breaking change, repo/policy setting, or 2+ valid designs | **STOP & Ask Human** (after handling routine nits/mechanicals in this fetch) |
 
-**3-strike circuit breaker:** Stop and escalate to the human (or suggest
-`/review-buster`) if the same finding/check fails after **3** fix attempts or a
-fix introduces more errors than it resolves. Security scanner findings are
-always actionable (never dismissed as nits).
+**Anti-review-bloat circuit breaker (Round 2+):** Before coding any Round 2+
+review fix, run `git diff --stat <commit-1>..HEAD -- ":!*_test.*"` to inspect
+cumulative production LOC added since the initial implementation commit. Never
+build multi-hundred-line parallel subsystems (custom parsers, canonicalizers, or
+duplicate validation helpers) or violate single-source-of-truth and thin-CLI
+layering (`pkg/cmd/*` and HTTP/MCP handlers stay thin wiring) to satisfy
+recursive bot hypotheticals; reply citing `AGENTS.md` / `REVIEW.md` and resolve
+the thread via GraphQL without pushing.
+
+**3-strike & stalled-subagent circuit breaker:** Stop and escalate to the human
+(or suggest `/review-buster`) if the same finding/check fails after **3** fix
+attempts or a fix introduces more errors than it resolves. If a post-PR review
+or helper subagent stalls for **>5 minutes** after deterministic tests and
+linters already passed, terminate it rather than hanging the convergence loop.
+Security scanner findings are always actionable (never dismissed as nits).
 
 ## Phase 3: Batch Push & Copilot Credit Gate (`review_on_push: false`)
 

@@ -19,6 +19,10 @@ credits, and human review time.
    `task test`, or `go test -race ./...`). Fix any red test first.
 3. Run local static security checks (`gosec ./...` for Go repos) and smoke-test
    CLI `--help` + one valid and one invalid invocation when CLI flags changed.
+   Keep disposable smoke scripts inside git-ignored `./temp/` (`0600`/`0700`
+   permissions, invoked via allowlisted `node ./temp/<script>.mjs`) rather than
+   writing to `/tmp/...` with file tools or invoking un-allowlisted `./dist/<bin>`
+   paths directly.
 
 ## Phase 2: Parallel Review Over One Frozen Diff
 
@@ -33,6 +37,17 @@ over the same diff:
   1. *Callers, Flags & Upstream Contracts* (`$GOMODCACHE` / cross-repo grep)
   2. *Security, Trust Boundaries & File Modes*
   3. *Concurrency, Resource Lifecycle & Test Reality*
+- **Mandatory layering, test-placement & comment checks**:
+  - `code-reviewer` verifies **thin-CLI and endpoint layering** (`0` domain,
+    caching, or policy logic inside `pkg/cmd/*` or HTTP/MCP transport handlers;
+    domain contracts live in their owning package) and **present-tense comment
+    hygiene** (single source of truth per domain concept with 1-line `// See ...`
+    pointers at pass-through layers, and zero PR, review-round, ticket, or
+    handle narration in source comments).
+  - `artifact-auditor` verifies **canonical integration test placement** (new
+    CLI and end-to-end integration tests extend canonical suite files such as
+    `tests/integration/cli_test.go` rather than proliferating ad-hoc per-feature
+    CLI test files).
 
 ## Phase 3: Merge & Fix Defect Classes
 
