@@ -81,10 +81,12 @@ OpenCode; `~/.gemini/config/rules/workflow-policy.md` in Antigravity):
 
 ### 1. Planning, Alignment & Multi-Tracker Issue Authoring
 
-Used in **Step 2** (and Herdr planning) when scoping ideas, structuring
-two-layer issues (Plain English at the top for humans, grounded codebase context
-at the bottom for AI), and working across GitHub Issues, Jira tickets, or local
-Markdown issues.
+Used in **Step 2** (and Herdr planning) when scoping ideas under the *Questions
+Authorize Reads, Commands Authorize Writes* rule, structuring two-layer issues
+(Plain English at the top for humans, grounded codebase context at the bottom
+for AI), validating every open ticket against live `file:line` reality before
+coding, and working across GitHub Issues, Jira tickets, or local Markdown
+issues.
 
 <div class="bp-skill-list">
 {{< starter-drawer path="skills/planner/SKILL.md" meta="/plan | planner subagent" >}}
@@ -118,10 +120,13 @@ existing code from regressions, and diagnose Go concurrency or performance bugs.
 
 ### 3. Pre-PR Self-Review, Bounded PR Loop & Human Merge Walkthrough
 
-Used in **Steps 4 and 5** (and at the end of Herdr waves) so the AI audits its
-own branch locally before pushing, drives GitHub Actions CI + GitHub Copilot
-reviews without burning quota, and briefs you on ready PRs one at a time before
-you click Merge.
+Used in **Steps 4 and 5** (and at the end of Herdr waves) so the AI verifies
+touched packages (`go test -race -shuffle=on`) and `./temp/` smoke checks,
+audits its own frozen diff in parallel (`code-reviewer` + `artifact-auditor`),
+gates GitHub Copilot re-reviews on green CI (`review_on_push: false`), enforces
+the Anti-Review-Bloat Circuit Breaker across inline threads and `<details>`
+review bodies, and walks you through ready PRs one at a time in ~15 seconds
+before you click Merge.
 
 <div class="bp-skill-list">
 {{< starter-drawer path="skills/finish-issue/SKILL.md" meta="/finish-issue" >}}
@@ -149,8 +154,11 @@ or scrubbing private details before publishing to a public repo.
 ### 5. Parallel Multi-Issue Orchestration with Herdr
 
 Used in the **[Advanced Herdr Workflow](/docs/advanced/parallel-agents-with-herdr.md)**
-to coordinate 3 to 4 parallel issues in isolated worktrees under one main repo
-window.
+to run pre-wave `file:line` hotspot audits via parallel read-only `research`
+subagents, provision 4 to 6 zero-prompt `opencode` or `agy` workers (`--add-dir`
++ `trustedWorkspaces`), inspect pane dialogs every tick (`herdr pane read <pane>
+--lines 22`) with `alt+m` mid-turn steering, and verify live binary/MCP smoke
+checks before `/last-look`.
 
 <div class="bp-skill-list">
 {{< starter-drawer path="skills/work-herd/SKILL.md" meta="worker-prompt.md" >}}
@@ -162,8 +170,33 @@ window.
 
 ### 6. `scafctl` Authoring & Documentation Hygiene
 
-Used whenever editing portable CI actions, `scafctl` solutions, `README.md`
-files, or Markdown docs.
+Used whenever scaffolding or editing portable `actions.yaml` workflows, GitHub
+Actions and Tekton `Task` wrappers, catalog `scafctl` solutions, `README.md`
+files, or Markdown docs. Paired with `scafctl` v0.49.0 and `scafctl mcp serve`
+(see [Portable Go CI & `scafctl` MCP Reference](/docs/reference/portable-ci-and-mcp.md)),
+the `scafctl` skill guides agents to:
+- **Scaffold & compose portably:** generate valid `actions.yaml` skeletons
+  (`scafctl new solution` / `scaffold_solution` MCP, plus `discovery.additionalFileNames`),
+  preview nested `provider: solution` workflows recursively with `--dry-run`
+  (`dry_run_solution` `actions`), and run offline child-solution lint checks
+  (`solution-input-missing`, `solution-input-unknown`,
+  `solution-target-unknown`, and `solution-source-unresolved`, with linear-time
+  cycle protection across nested child graphs).
+- **Build & sign supply-chain artifacts without Docker or shell scripts:** bake
+  daemonless CI runner images via official `provider: oci` (`-a bake-ci-image`
+  with `operation: mutate`) and sign OCI artifacts or sign/verify release blobs
+  via official `provider: cosign` (`sign`, `sign-blob`, `verify-blob` with
+  keyless OIDC and generic `<binaryName>` registry config auto-discovery).
+- **Merge configs, inspect state & run safely:** deep-merge JSON/YAML configs
+  declaratively (`file` `operation: merge`), inspect secret metadata without
+  decrypting (`secrets_list`), debug single resolvers (`preview_resolvers`
+  `resolver`), record `--show-execution` `providerVersion` provenance, rely on
+  automatic redacted buffered `stdout`/`stderr` on action failure and `scafctl
+  serve` sandboxing defaults (default `exec` deny, `os.Root` workspace
+  confinement, external bundle plugins disabled by default via `allowExternal:
+  false`, and preloaded official plugins pinned across idle sweeps), and use
+  unified v0.49.0 CLI verbs (`get solution .`, `render`, `get auth-handler`,
+  `auth token list`, `catalog search`, `plugins` / `plugins search`).
 
 <div class="bp-skill-list">
 {{< starter-drawer path="skills/scafctl/SKILL.md" meta="scafctl MCP" >}}
