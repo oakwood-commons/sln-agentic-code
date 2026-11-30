@@ -47,8 +47,33 @@ the TUI).
 3. **Zero-prompt startup & verified delivery:**
    - Start workers matching the user's harness (`--kind opencode`, `--kind agy`,
      or `--kind claude`). When launching `agy` on a brand-new worktree path,
-     pass `-- --settings '{"trustedWorkspaces":["<abs-worktree-path>"]}'` so it
-     starts without blocking on a workspace-trust prompt.
-   - Never assume `agent_prompted` means the worker started working: read/wait
-     until the worker transitions from `idle` -> `working`, and inspect `herdr
-     pane read <pane> --source visible` before resending a timed-out prompt.
+     pass `--add-dir` for user CLI binaries (`~/.local/bin`), the Go module
+     cache (`$(go env GOMODCACHE)` or `~/go/pkg/mod`), and `~/.gemini/config`
+     alongside session-scoped `trustedWorkspaces` so fresh worktrees, Go
+     upstream modules, and nested skill references never block on
+     `"outside workspace"` prompts:
+
+     ~~~shell
+     herdr agent start <name> --kind agy --pane <pane-id> -- \
+       --add-dir "$HOME/.local/bin" \
+       --add-dir "$(go env GOMODCACHE)" \
+       --add-dir "$HOME/.gemini/config" \
+       --settings '{"trustedWorkspaces":["<abs-worktree-path>"]}'
+     ~~~
+
+   - **Allowlisted shell leading tokens (`agy`):** Start every `&&`, `;`, `||`,
+     and `|` segment with an allowlisted binary (`git`, `gh`, `go`, `gosec`,
+     `scafctl`, `task`, `herdr`, `jq`, `ls`, `rg`, `python3`, `node`). Never use
+     inline shell wrappers (`bash -c`, `sh -c`, `zsh -c`, `eval`), `$(...)`
+     substitutions, `>` / `>>` file redirects, or file tools (`read_file`,
+     `write_file`, `edit_file`) on `/tmp/...`; place disposable smoke scripts in
+     git-ignored `./temp/` inside the worktree (`0600`/`0700` permissions) and
+     invoke `node ./temp/<script>.mjs`.
+   - **Verified delivery & every-tick pane polling:** Never assume
+     `agent_prompted` means the worker started working: wait until the worker
+     transitions from `idle` -> `working`, and on **every** coordinator poll
+     tick run `herdr pane read <pane> --lines 22` (even when `agent_status ==
+     "working"`) to catch stalled TUI shell approval prompts (`Allow once|Allow
+     always|Do you want to allow`) and workspace-boundary prompts
+     (`Reason:\s*outside workspace|Allow (creation|editing|reading|deletion) of
+     this file\?`) immediately.

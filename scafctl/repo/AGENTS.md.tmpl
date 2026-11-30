@@ -65,15 +65,32 @@ go test -race ./...
 
 ## Go & Markdown Conventions
 
+- **Thin CLI & transport handlers**: Keep `cmd/*`, `pkg/cmd/*`, and HTTP/RPC/MCP
+  handlers strictly limited to flag/request binding, calling the owning domain
+  or service package, and formatting output (`0` domain, caching, or policy
+  logic inside CLI or handler packages).
+- **Canonical integration test placement**: Add CLI and end-to-end integration
+  cases into the repository's canonical integration suite (such as
+  `tests/integration/cli_test.go`) rather than creating ad-hoc per-feature CLI
+  test files.
 - Wrap errors with context and `%w` (`fmt.Errorf("...: %w", err)`), preserve
   `errors.Is` / `errors.As`, and never panic in library packages.
 - Maintain **{{ .min_coverage }}%+ statement coverage** with table-driven tests
   exercising public interfaces rather than private internals.
 - Close opened files, network bodies, and goroutines cleanly; respect
   `context.Context` cancellation.
+- **Present-tense comment hygiene & single source of truth**: Verify live code
+  before writing or editing comments. Describe current `what` and `why`
+  invariants in the present tense (`git log` and `git blame` own history and
+  authorship): never write PR or review-round narration (`Copilot`, `PR #N`,
+  `round M`, `review-buster`), issue/ticket/phase tags (`#NNN`, `PROJ-NNN`,
+  `Phase X`), pre-change comparisons (`previously did X`), or personal handles
+  in source comments. Document each domain contract once on its canonical type
+  or function, using 1-line `// See pkg.Type.Field.` pointers at pass-through
+  layers while preserving non-obvious concurrency, security, protocol, and
+  directive (`//nolint`, `//go:generate`) comments.
 - In Markdown and prose, wrap outer code fences in tildes (`~~~`) when inner
   content contains backticks, avoid emojis, and never use em-dashes, en-dashes,
   or spaced hyphens/double-hyphens (`" - "`, `" -- "`) as sentence punctuation.
 - Keep scratch notes and local draft issues inside git-ignored `temp/` (`temp/issues/`).
-- Never commit secrets, credentials, or user-specific home paths (such as
-  `/home/<user>/` or `/Users/<user>/`).
+- Never commit secrets, credentials, or user-specific home directory paths.

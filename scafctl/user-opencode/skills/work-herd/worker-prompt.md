@@ -17,8 +17,8 @@ STEP 1: Understand & Validate
 - Load the `planner` and `git-github-workflow` skills: verify the ticket against live `file:line` code and break the work into small testable steps. If a genuine product ambiguity blocks implementation, stop and ask the coordinator rather than guessing.
 
 STEP 2: Implement & Verify Locally
-- Implement one piece at a time test-first (`tdd`, `codebase-design`, and `go` skills).
-- Use self-terminating commands (`timeout N ...`) for any temporary local server tests rather than background `&` jobs.
+- Implement one piece at a time test-first (`tdd`, `codebase-design`, and `go` skills). Keep CLI commands (`pkg/cmd/*`) and HTTP/MCP handlers thin (`0` domain, caching, or policy logic inside transport wiring), extend canonical integration test files (`tests/integration/cli_test.go`) rather than creating ad-hoc per-feature CLI test files, and write present-tense source comments (single source of truth on the owning domain type; zero PR, review-round, ticket, or handle narration).
+- Format shell commands with allowlisted leading tokens on every segment (never `bash -c`, `$(...)`, `>` redirects, or `/tmp` file-tool writes; put disposable smoke scripts in git-ignored `./temp/` with `0600`/`0700` permissions) and use self-terminating commands (`timeout N ...`) rather than background `&` jobs.
 - Run the repository's full local CI checks (`scafctl run action ci`, `go test -race ./...`, linters, `gosec`) AND run the `finish-issue` gate (`code-reviewer` + `artifact-auditor` in parallel), fixing all confirmed findings in one pass.
 
 STEP 3: Commit, Push & Open Ready-for-Review PR
@@ -29,7 +29,8 @@ STEP 3: Commit, Push & Open Ready-for-Review PR
 
 STEP 4: Autonomous Copilot & CI Convergence (`pr-autopilot`)
 - Dispatch the `pr-autopilot` subagent (or load the `pr-autopilot` skill) with `max_iterations=30` and `max_runtime=45m`.
-- Use the `waiter` subagent (or a single bounded shell loop) for waits so you never fill your context with per-minute poll output.
+- Before coding any Round 2+ review fix, inspect `git diff --stat <commit-1>..HEAD -- ":!*_test.*"`: never build multi-hundred-line parallel subsystems or violate single-source-of-truth and thin-CLI layering to chase recursive bot hypotheticals (reply citing `AGENTS.md` / `REVIEW.md` and resolve via GraphQL without pushing).
+- Use the `waiter` subagent (or a single bounded shell loop) for waits so you never fill your context with per-minute poll output, and terminate any post-PR subagent that stalls for `>5` minutes after deterministic tests and linters pass.
 - Route terminal outcomes back to your own conversation for the coordinator (never run `gh pr merge`).
 
 STEP 5: Report Ground-Truth Status to the Coordinator

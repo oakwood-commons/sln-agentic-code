@@ -1355,86 +1355,44 @@ spec:
                 )
 
     existing_agy_mcp:
-      description: Check whether mcp_config.json already exists in agy_config_dir
+      description: Parsed Antigravity mcp_config.json when overwrite=false so an existing custom scafctl MCP entry is preserved
+      internal: true
+      resolve:
+        with:
+          - provider: file
+            when:
+              expr: '_.harness in ["agy", "both"] && !_.overwrite'
+            continueOnError:
+              expr: '__error.contains("no such file") || __error.contains("cannot find the file") || __error.contains("cannot find the path") || __error.contains("does not exist")'
+            inputs:
+              operation: read
+              parse: json
+              path:
+                expr: '_.agy_config_dir + "/mcp_config.json"'
+          - provider: static
+            inputs:
+              value:
+                object: {}
+
+    existing_agy_skills:
+      description: Parsed Antigravity skills.json when present so existing path entries are preserved alongside .github/skills and .opencode/skills
       internal: true
       resolve:
         with:
           - provider: file
             when:
               expr: '_.harness in ["agy", "both"]'
-            inputs:
-              operation: exists
-              path:
-                expr: '_.agy_config_dir + "/mcp_config.json"'
-          - provider: static
-            inputs:
-              value:
-                exists: false
-
-    existing_agy_mcp_object:
-      description: Multi-step resolver reading and parsing an existing Antigravity mcp_config.json whenever present (even when overwrite=true so unrelated user MCP servers are never wiped)
-      internal: true
-      resolve:
-        with:
-          - provider: file
-            when:
-              expr: '_.harness in ["agy", "both"] && _.existing_agy_mcp.exists'
+            continueOnError:
+              expr: '__error.contains("no such file") || __error.contains("cannot find the file") || __error.contains("cannot find the path") || __error.contains("does not exist")'
             inputs:
               operation: read
+              parse: json
               path:
-                expr: '_.agy_config_dir + "/mcp_config.json"'
+                expr: '_.agy_config_dir + "/skills.json"'
           - provider: static
             inputs:
               value:
-                content: "{}"
-      transform:
-        with:
-          - provider: cel
-            inputs:
-              expression: |
-                regex.replace(
-                  regex.replace(__self.content.replace("\ufeff", ""), "(\"(?:\\\\.|[^\"\\\\])*\")|//[^\\r\\n]*|/\\*[\\s\\S]*?\\*/", "$1"),
-                  "(\"(?:\\\\.|[^\"\\\\])*\")|,([ \\t\\r\\n]*[}\\]])",
-                  "$1$2"
-                ).trim()
-          - provider: cel
-            inputs:
-              expression: 'size(__self) == 0 ? {} : cel.bind(parsed, json.unmarshal(__self), parsed != null ? parsed : {})'
-
-    merged_agy_mcp_config:
-      description: Non-destructively CEL-merged Antigravity mcp_config.json preserving existing MCP servers while registering scafctl
-      internal: true
-      type: string
-      resolve:
-        with:
-          - provider: cel
-            inputs:
-              expression: |
-                cel.bind(
-                  existingServers,
-                  ("mcpServers" in _.existing_agy_mcp_object && _.existing_agy_mcp_object.mcpServers != null)
-                    ? _.existing_agy_mcp_object.mcpServers
-                    : {},
-                  cel.bind(
-                    scafctlEntry,
-                    {
-                      "scafctl": {
-                        "command": "scafctl",
-                        "args": ["mcp", "serve"]
-                      }
-                    },
-                    json.marshalPretty(
-                      map.merge(
-                        _.existing_agy_mcp_object,
-                        {
-                          "mcpServers": _.overwrite
-                            ? map.merge(existingServers, scafctlEntry)
-                            : map.merge(scafctlEntry, existingServers)
-                        }
-                      )
-                    ) + "\n"
-                  )
-                )
+                object: {}
 
     go_ci_source:
       description: Portable Go CI actions.yaml bundled under go-ci/actions.yaml
@@ -1587,7 +1545,7 @@ spec:
 
       write-agy-mcp:
         displayName: Write or Merge Antigravity MCP Config
-        description: Non-destructively register scafctl mcp serve inside ~/.gemini/config/mcp_config.json (with .bak backup)
+        description: Non-destructively merge scafctl mcp serve into ~/.gemini/config/mcp_config.json (with .bak backup)
         when:
           expr: '_.harness in ["agy", "both"]'
         dependsOn:
@@ -1597,13 +1555,57 @@ spec:
           - write-agy-notice
         provider: file
         inputs:
-          operation: write
+          operation: merge
           path:
             expr: '_.agy_config_dir + "/mcp_config.json"'
+          format: json
           content:
-            rslvr: merged_agy_mcp_config
+            expr: |
+              (!_.overwrite && "object" in _.existing_agy_mcp && type(_.existing_agy_mcp.object) == map && "mcpServers" in _.existing_agy_mcp.object && type(_.existing_agy_mcp.object.mcpServers) == map && "scafctl" in _.existing_agy_mcp.object.mcpServers && type(_.existing_agy_mcp.object.mcpServers.scafctl) == map)
+                ? {"mcpServers": {}}
+                : {
+                    "mcpServers": {
+                      "scafctl": {
+                        "command": "scafctl",
+                        "args": ["mcp", "serve"]
+                      }
+                    }
+                  }
           createDirs: true
-          onConflict: skip-unchanged
+          backup: true
+          permissions: "0600"
+
+      write-agy-skills-json:
+        displayName: Write or Merge Antigravity Skills Config
+        description: Non-destructively merge .github/skills and .opencode/skills discovery entries into ~/.gemini/config/skills.json while preserving user-added entries and keys
+        when:
+          expr: '_.harness in ["agy", "both"]'
+        dependsOn:
+          - write-agy-skills
+          - write-agy-agents
+          - write-agy-rules
+          - write-agy-notice
+        provider: file
+        inputs:
+          operation: merge
+          path:
+            expr: '_.agy_config_dir + "/skills.json"'
+          format: json
+          content:
+            expr: |
+              cel.bind(
+                existingEntries,
+                ("object" in _.existing_agy_skills && type(_.existing_agy_skills.object) == map && "entries" in _.existing_agy_skills.object && type(_.existing_agy_skills.object.entries) == list)
+                  ? _.existing_agy_skills.object.entries
+                  : [],
+                {
+                  "entries": existingEntries + [
+                    {"path": ".github/skills"},
+                    {"path": ".opencode/skills"}
+                  ].filter(req, !existingEntries.exists(e, type(e) == map && "path" in e && e.path == req.path))
+                }
+              )
+          createDirs: true
           backup: true
           permissions: "0600"
 
@@ -1690,10 +1692,11 @@ spec:
 
       install-user:
         displayName: Install User AI Harness Setup
-        description: Install personal OpenCode and/or Antigravity (agy) skills, subagents, rules, merged MCP config, and gh CLI safely
+        description: Install personal OpenCode and/or Antigravity (agy) skills, subagents, rules, merged MCP and skills discovery configs, and gh CLI safely
         dependsOn:
           - write-user-config
           - write-agy-mcp
+          - write-agy-skills-json
           - ensure-gh-cli
         provider: static
         inputs:
@@ -1715,7 +1718,9 @@ spec:
             agy_agent_count:
               expr: '_.harness in ["agy", "both"] ? _.agy_artifacts.agentCount : 0'
             agy_merged_mcp:
-              expr: '_.harness in ["agy", "both"] && _.existing_agy_mcp.exists'
+              expr: '_.harness in ["agy", "both"] && "write-agy-mcp" in __actions && __actions["write-agy-mcp"].results != null && "status" in __actions["write-agy-mcp"].results && __actions["write-agy-mcp"].results.status in ["updated", "unchanged"]'
+            agy_merged_skills:
+              expr: '_.harness in ["agy", "both"] && "write-agy-skills-json" in __actions && __actions["write-agy-skills-json"].results != null && "status" in __actions["write-agy-skills-json"].results && __actions["write-agy-skills-json"].results.status in ["updated", "unchanged"]'
 
       install-go:
         displayName: Ensure Go 1.26+ Toolchain
@@ -2605,19 +2610,71 @@ spec:
 
       merge-existing-agy-mcp:
         extends: [_starter-files]
-        description: Preserve unrelated MCP servers in Antigravity mcp_config.json even when overwrite=true is passed
+        description: Preserve unrelated MCP servers in Antigravity mcp_config.json via file merge even when overwrite=true is passed
         init:
           - command: |
               mkdir -p ./sandbox-agy-existing
               printf '{"mcpServers":{"playwright":{"command":"npx","args":["@playwright/mcp"]},"scafctl":{"command":"old-scafctl","args":["serve"]}}}\n' > ./sandbox-agy-existing/mcp_config.json
-        command: [run, resolver, merged_agy_mcp_config]
-        args: [-r, harness=both, -r, config_dir=./sandbox-both-opencode, -r, agy_config_dir=./sandbox-agy-existing, -r, overwrite=true, -o, json]
+        command: [run, solution]
+        args: [-r, harness=both, -r, config_dir=./sandbox-both-opencode, -r, agy_config_dir=./sandbox-agy-existing, -r, overwrite=true, -r, install_gh=false, -o, json]
         exitCode: 0
         assertions:
-          - expression: '"playwright" in json.unmarshal(__output.merged_agy_mcp_config).mcpServers'
+          - expression: '__output.actions["write-agy-mcp"].results.status == "updated"'
+            message: Existing mcp_config.json should be updated via format-aware file merge
+          - expression: '__output.actions["install-user"].results.agy_merged_mcp == true'
+            message: install-user should report agy_merged_mcp == true when mcp_config.json already existed
+          - expression: '"playwright" in json.unmarshal(__files["sandbox-agy-existing/mcp_config.json"].content).mcpServers'
             message: Overwrite mode must never delete unrelated user MCP servers from mcp_config.json
-          - expression: 'json.unmarshal(__output.merged_agy_mcp_config).mcpServers.scafctl.command == "scafctl"'
-            message: Overwrite mode should refresh the scafctl MCP server entry
+          - expression: 'json.unmarshal(__files["sandbox-agy-existing/mcp_config.json"].content).mcpServers.scafctl.command == "scafctl"'
+            message: File merge should refresh the scafctl MCP server entry
+          - expression: 'size(json.unmarshal(__files["sandbox-agy-existing/skills.json"].content).entries) == 2'
+            message: Fresh skills.json should register .github/skills and .opencode/skills entries
+
+      preserve-existing-agy-mcp-default:
+        extends: [_starter-files]
+        description: Preserve an existing custom scafctl MCP entry in Antigravity mcp_config.json when overwrite=false (default)
+        init:
+          - command: |
+              mkdir -p ./sandbox-agy-preserve
+              printf '{"mcpServers":{"playwright":{"command":"npx"},"scafctl":{"command":"/opt/bin/custom-scafctl","args":["mcp","serve","--log-level","debug"]}}}\n' > ./sandbox-agy-preserve/mcp_config.json
+        command: [run, solution]
+        args: [-r, harness=agy, -r, agy_config_dir=./sandbox-agy-preserve, -r, install_gh=false, -o, json]
+        exitCode: 0
+        assertions:
+          - expression: '__output.actions["install-user"].results.agy_merged_mcp == true'
+            message: Default mode should report agy_merged_mcp == true when mcp_config.json already existed
+          - expression: 'json.unmarshal(__files["sandbox-agy-preserve/mcp_config.json"].content).mcpServers.scafctl.command == "/opt/bin/custom-scafctl"'
+            message: Default overwrite=false mode must preserve an existing custom scafctl command
+          - expression: 'size(json.unmarshal(__files["sandbox-agy-preserve/mcp_config.json"].content).mcpServers.scafctl.args) == 4'
+            message: Default overwrite=false mode must preserve existing custom scafctl args
+          - expression: '"playwright" in json.unmarshal(__files["sandbox-agy-preserve/mcp_config.json"].content).mcpServers'
+            message: Default mode must preserve unrelated user MCP servers
+
+      merge-existing-agy-skills-json:
+        extends: [_starter-files]
+        description: Merge .github/skills and .opencode/skills into Antigravity skills.json while preserving user-added entries and top-level keys
+        init:
+          - command: |
+              mkdir -p ./sandbox-agy-skills
+              printf '{"inherits":[{"path":"~/shared/skills.json"}],"entries":[{"path":"~/custom-skills"},{"path":".github/skills","exclude":["experimental-*"]}]}\n' > ./sandbox-agy-skills/skills.json
+        command: [run, solution]
+        args: [-r, harness=agy, -r, agy_config_dir=./sandbox-agy-skills, -r, install_gh=false, -o, json]
+        exitCode: 0
+        assertions:
+          - expression: '__output.actions["write-agy-skills-json"].results.status == "updated"'
+            message: Existing skills.json should report updated merge status
+          - expression: '__output.actions["install-user"].results.agy_merged_skills == true'
+            message: install-user should report agy_merged_skills == true when skills.json already existed
+          - expression: 'size(json.unmarshal(__files["sandbox-agy-skills/skills.json"].content).entries) == 3'
+            message: Merged skills.json should keep user custom entry plus .github/skills and .opencode/skills without duplicates
+          - expression: 'json.unmarshal(__files["sandbox-agy-skills/skills.json"].content).entries.exists(e, e.path == "~/custom-skills")'
+            message: Merged skills.json must preserve user-added entries
+          - expression: 'json.unmarshal(__files["sandbox-agy-skills/skills.json"].content).entries.exists(e, e.path == ".github/skills" && "exclude" in e)'
+            message: Merged skills.json must preserve user exclude settings on an existing .github/skills entry
+          - expression: 'json.unmarshal(__files["sandbox-agy-skills/skills.json"].content).entries.exists(e, e.path == ".opencode/skills")'
+            message: Merged skills.json must append missing .opencode/skills entry
+          - expression: 'size(json.unmarshal(__files["sandbox-agy-skills/skills.json"].content).inherits) == 1'
+            message: File merge must preserve unrelated top-level keys such as inherits
 
       verify-list-files-action:
         extends: [_starter-files]

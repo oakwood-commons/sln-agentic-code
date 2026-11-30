@@ -80,7 +80,14 @@ current wave:
    that file into `<worktree-path>/temp/issues/` (`mkdir -p "<worktree-path>/temp/issues" && cp "temp/issues/<file>.md" "<worktree-path>/temp/issues/"`)
    because `git worktree` omits git-ignored directories.
 2. **Start the worker agent** (`--kind opencode`, or `agy` / `claude` matching
-   the user's harness) inside that worktree's pane.
+   the user's harness) inside that worktree's pane. For `agy`, pass `--add-dir`
+   (`~/.local/bin`, Go module cache `$(go env GOMODCACHE)`, and
+   `~/.gemini/config`) alongside `--settings
+   '{"trustedWorkspaces":["<abs-worktree-path>"]}'` so brand-new worktrees and
+   module/skill reads run with zero TUI trust prompts. Keep shell commands
+   formatted with allowlisted leading tokens on every `&&`, `;`, `||`, and `|`
+   segment (never `bash -c`, `$(...)`, `>` redirects, or `/tmp` file-tool
+   calls; write disposable smoke scripts into git-ignored `./temp/`).
 3. **Deliver `worker-prompt.md` (in this skill directory)** with `__ISSUE__`
    (for example, `#101`, `PROJ-101`, or `temp/issues/001-expiring-links.md`),
    `__REPO__`, `__BRANCH__`, and `__AGENTNAME__` substituted (ensuring zero
@@ -95,17 +102,34 @@ current wave:
 
 ---
 
-## Phase 3: Event-Driven Monitoring (Never Sleep-Poll)
+## Phase 3: Event-Driven Monitoring & Anti-Bloat Checkpoints (Never Sleep-Poll)
 
 Never run `for ...; do sleep 60; herdr agent get ...; done` in your main
 context, because per-minute status dumps bloat your context window.
 
 1. Run `herdr api snapshot` to inspect all workers at once and handle any
    already `done` / `blocked` / `idle` worker immediately.
-2. Block on state transitions with `herdr agent wait <worker> --until done
+2. **Inspect worker panes on every poll tick (`herdr pane read <pane> --lines 22`):**
+   Run `herdr pane read <pane> --lines 22` across active worker panes **even
+   when `agent_status == "working"`**, matching both shell approval prompts
+   (`Allow once|Allow always|Do you want to allow`) and workspace-boundary
+   prompts (`Reason:\s*outside workspace|Allow (creation|editing|reading|deletion)
+   of this file\?`) so a frozen permission dialog is caught immediately. If a
+   post-PR subagent inside a worker has stalled for **>5 minutes** after
+   deterministic tests and linters already passed, instruct or interrupt it so
+   the worker does not hang.
+3. **Anti-review-bloat checkpoint (`git diff --stat` + `alt+m` trim directive):**
+   At monitor checkpoints (and again before `/last-look`), run `git -C
+   <worktree> diff --stat origin/<base>...HEAD` and `git -C <worktree> log
+   --oneline origin/<base>..HEAD`. Whenever Round 3+ review churn spikes
+   production LOC, inspect the PR's review threads and send a trim directive via
+   `herdr agent prompt <worker> "<trim directive>"` followed immediately by
+   `herdr agent send-keys <worker> alt+m` so mid-turn `agy` sessions ingest the
+   directive right away before pushing a bloated commit.
+4. Block on state transitions with `herdr agent wait <worker> --until done
    --until blocked --until idle --timeout 600000` (10 min bounded timeout;
    returns in ~0s as soon as state changes).
-3. When polling GitHub externally where no local event exists, delegate to the
+5. When polling GitHub externally where no local event exists, delegate to the
    `waiter` subagent (one bounded shell loop returning a single summary line).
 
 ---
@@ -116,11 +140,17 @@ Workers routinely misreport `"DONE"` (checking page 1 of unpaginated reviews,
 missing unresolved GraphQL threads, or reporting before Copilot finishes).
 Before notifying the human that a PR is **Merge-Ready**, independently verify:
 
-1. **CI checks on current `headRefOid`:** All required checks finished green
+1. **Production LOC & commit history check:** Inspect `git -C <worktree> diff
+   --stat origin/<base>...HEAD` and `git -C <worktree> log --oneline
+   origin/<base>..HEAD` one final time before `/last-look`; if Round 3+ review
+   churn added multi-hundred-line bloat or violated thin-CLI / single-source-of-truth
+   boundaries, issue a `herdr agent prompt <worker>` + `herdr agent send-keys
+   <worker> alt+m` trim directive before presenting the PR.
+2. **CI checks on current `headRefOid`:** All required checks finished green
    (`gh pr view <PR> --json headRefOid,reviewDecision,statusCheckRollup`).
-2. **All inline threads resolved:** Query GraphQL `reviewThreads` (paginating
+3. **All inline threads resolved:** Query GraphQL `reviewThreads` (paginating
    if needed) and confirm `0` unresolved threads.
-3. **Copilot review drained & covering `HEAD`:**
+4. **Copilot review drained & covering `HEAD`:**
    - No pending Copilot request in `reviewRequests`, and the latest Copilot
      event in `repos/<owner>/<repo>/issues/<PR>/timeline --paginate` is
      `reviewed` (not an in-flight `review_requested` or `copilot_work_started`).
@@ -133,8 +163,9 @@ Always include **full clickable URLs** (`https://github.com/<owner>/<repo>/pull/
 when reporting **Merge-Ready (`DONE`)**, **Blocked / Design Question**, or
 **Stalemate** to the human. When the human sits down to review ready PRs (or
 asks *"walk me through the PRs to merge"* / `/last-look`), load `last-look` to
-present **strictly one PR per turn** with live CI, prod/test LOC, review drift,
-1 to 2 core files to spot-check, and a fresh `git merge-tree` conflict check.
+present **strictly one PR per turn** as a ~15-second plain-English card with
+live CI, code vs. test size, how it came together, 1 to 2 files to skim, a
+standalone `**Readiness**:` call, and a fresh `git merge-tree` conflict check.
 
 ---
 

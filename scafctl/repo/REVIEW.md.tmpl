@@ -44,7 +44,11 @@ Where this file and `AGENTS.md` conflict on a repository convention,
 
 - Style nits already enforced by `gofmt` or `golangci-lint`.
 - Speculative `"Consider ..."` refactors with no behavioral or clarity bug.
-- Defensive checks on internal helpers with no external input path.
+- Defensive checks or recursive hypotheticals on internal helpers with no
+  external input path.
+- Demanding custom parsers, canonicalizers, or duplicate validation subsystems
+  inside thin CLI commands (`pkg/cmd/*`) or HTTP/MCP handlers when an existing
+  domain package already owns that contract (`AGENTS.md` single source of truth).
 
 ## Follow the implication
 
