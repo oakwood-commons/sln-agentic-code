@@ -91,7 +91,7 @@ issues.
 <div class="bp-skill-list">
 {{< starter-drawer path="skills/planner/SKILL.md" meta="/plan | planner subagent" >}}
 {{< starter-drawer path="skills/create-issue/SKILL.md" meta="/create-issue | human + AI sections" >}}
-{{< starter-drawer path="skills/github-issues/SKILL.md" meta="gh issue CLI" >}}
+{{< starter-drawer path="skills/github-issues/SKILL.md" meta="scafctl github provider" >}}
 {{< starter-drawer path="skills/jira-issues/SKILL.md" meta="Jira / Atlassian MCP" >}}
 {{< starter-drawer path="skills/local-issues/SKILL.md" meta="temp/issues/*.md" >}}
 {{< starter-drawer path="skills/stepwise-interview/SKILL.md" meta="/interview" >}}

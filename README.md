@@ -54,10 +54,12 @@ scafctl run solution agentic-code -a init-repo \
 scafctl run solution agentic-code -a go-ci repo_dir=/path/to/your-repo
 # scafctl run solution agentic-code -a bake-ci-image ci_target_image=ghcr.io/your-org/go-ci:latest
 
-# 5. Opt-in action: configure GitHub repo settings & rulesets (squash-only PR_TITLE/PR_BODY, signed commits, Copilot review_on_push:false)
+# 5. Opt-in actions: configure GitHub repo settings/rulesets or inspect open PR feedback & merge readiness natively
 scafctl run solution agentic-code -a configure-github \
   owner=your-org \
   repo=your-repo
+# scafctl run solution agentic-code -a pr-snapshot pr=42 -o json
+# scafctl run solution agentic-code -a pr-readiness pr=42 -o json
 ~~~
 
 *(Running from a local clone of this repository before a release tag is pushed?
@@ -70,7 +72,7 @@ agentic-code` on `scafctl run action`.)*
 
 | Directory / File | Role |
 |---|---|
-| `scafctl/solution.yaml` & `scafctl/solution.lock` | Published `agentic-code` solution and multi-platform plugin lockfile (user OpenCode/`agy` setup + opt-in `install-go`, `init-repo`, `go-ci`, `bake-ci-image`, `configure-github`, and `list-files` actions) |
+| `scafctl/solution.yaml` & `scafctl/solution.lock` | Published `agentic-code` solution and multi-platform plugin lockfile (user OpenCode/`agy` setup + opt-in `install-go`, `init-repo`, `go-ci`, `bake-ci-image`, `configure-github`, `pr-snapshot`, `pr-readiness`, and `list-files` actions) |
 | `scafctl/user-opencode/` | Single-source user-level starter configs (`cloud` default + `ollama-hybrid`), 11 subagents, 12 slash commands, and 26 skills (compiled automatically for `agy` when `harness=agy` or `both` is passed) |
 | `scafctl/repo/` & `scafctl/go-ci/` | Bundled repo-contract templates (`AGENTS.md`, `REVIEW.md`, `.github/copilot-instructions.md`) and portable Go CI |
 | `docs/`, `home/`, `site/` | Hugo (`hugo-book`) 5-step Guided Walkthrough, Advanced Herdr Workflows & Reference site styled with `scafctl`'s Blueprint theme |
@@ -89,7 +91,7 @@ Linux, macOS, and Windows:
 # Inspect auto-discovered repository parameters and actions
 scafctl get solution . --usage
 
-# Install pinned local tools (hugo extended, gh, go 1.26+, golangci-lint, gosec) into .tool/bin
+# Install pinned local tools (hugo extended, go 1.26+, golangci-lint, gosec; pass -r install_gh=true for gh) into .tool/bin
 scafctl run action install-tools
 
 # Run Go CI on examples/go-app, scafctl validate/bundle/functional tests, and Hugo build

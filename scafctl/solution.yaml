@@ -23,7 +23,11 @@
 #   6. Opt-in action: configure GitHub repository settings & rulesets (squash-only PR_TITLE/PR_BODY, signed commits, Copilot review_on_push:false):
 #      scafctl run solution agentic-code -a configure-github owner=my-org repo=my-service
 #
-#   7. Opt-in action: inspect the structured file tree bundled in agentic-code:
+#   7. Opt-in actions: inspect all four GitHub PR feedback surfaces or evaluate merge readiness natively via git/github plugins:
+#      scafctl run solution agentic-code -a pr-snapshot pr=42 -o json
+#      scafctl run solution agentic-code -a pr-readiness pr=42 -o json
+#
+#   8. Opt-in action: inspect the structured file tree bundled in agentic-code:
 #      scafctl run solution agentic-code -a list-files -o tree
 #
 # (When running from a local repository clone before catalog publish, replace "agentic-code" with "-f ./scafctl/solution.yaml".)
@@ -51,8 +55,9 @@ metadata:
     to verify/install Go 1.26+, scaffold repository-level AI contracts and CI
     pipelines (AGENTS.md, REVIEW.md, Copilot instructions, actions.yaml, GitHub
     Actions, and Tekton), run portable Go CI directly from the bundle, bake
-    daemonless OCI CI container images with pre-warmed plugins, and configure
-    GitHub repository settings and rulesets idempotently.
+    daemonless OCI CI container images with pre-warmed plugins, configure
+    GitHub repository settings and rulesets idempotently, and inspect pull
+    request feedback surfaces and merge readiness natively via git/github.
 
 bundle:
   include:
@@ -83,6 +88,385 @@ bundle:
       version: latest
 
 spec:
+  calls:
+    shape_pr_snapshot:
+      description: Normalize GitHub PR metadata, paginated check runs, StatusContext commit statuses, Copilot HEAD coverage, review threads, reviews, and general comments into a structured snapshot
+      provider: static
+      args:
+        owner:
+          type: string
+          required: true
+        repo:
+          type: string
+          required: true
+        prMeta:
+          type: object
+          required: true
+        checkRunsResult:
+          type: object
+          default: {}
+        paginatedCheckRuns:
+          type: array
+          default: []
+        threads:
+          type: array
+          default: []
+        reviews:
+          type: array
+          default: []
+        comments:
+          type: array
+          default: []
+        paginatedComments:
+          type: array
+          default: []
+        timeline:
+          type: array
+          default: []
+      inputs:
+        value:
+          expr: |
+            cel.bind(
+              prMeta,
+              _.args.prMeta,
+              cel.bind(
+                headOid,
+                ("headRefOid" in prMeta && prMeta.headRefOid != null) ? string(prMeta.headRefOid) : "",
+                cel.bind(
+                  baseRef,
+                  ("baseRefName" in prMeta && prMeta.baseRefName != null) ? string(prMeta.baseRefName) : "",
+                  cel.bind(
+                    firstPageChecks,
+                    ("check_runs" in _.args.checkRunsResult && _.args.checkRunsResult.check_runs != null)
+                      ? _.args.checkRunsResult.check_runs
+                      : [],
+                    cel.bind(
+                      rawChecks,
+                      size(_.args.paginatedCheckRuns) > 0 ? _.args.paginatedCheckRuns : firstPageChecks,
+                      cel.bind(
+                        expectedCheckCount,
+                        ("total_count" in _.args.checkRunsResult && _.args.checkRunsResult.total_count != null)
+                          ? int(_.args.checkRunsResult.total_count)
+                          : size(rawChecks),
+                        cel.bind(
+                          rollup,
+                          ("statusCheckRollup" in prMeta && prMeta.statusCheckRollup != null) ? prMeta.statusCheckRollup : {},
+                          cel.bind(
+                            rollupState,
+                            ("state" in rollup && rollup.state != null) ? string(rollup.state).upperAscii() : "",
+                            cel.bind(
+                              rollupItems,
+                              ("checks" in rollup && rollup.checks != null) ? rollup.checks : [],
+                              cel.bind(
+                                checksTruncated,
+                                (expectedCheckCount > size(rawChecks)) || (size(rollupItems) >= 50 && rollupState != "" && rollupState != "SUCCESS"),
+                                cel.bind(
+                                  latestCheckRuns,
+                                  rawChecks.filter(c,
+                                    !("name" in c && c.name == "copilot-pull-request-reviewer") &&
+                                    !rawChecks.exists(other,
+                                      "name" in other && "name" in c && other.name == c.name &&
+                                      "id" in other && "id" in c && other.id != null && c.id != null && int(other.id) > int(c.id)
+                                    )
+                                  ),
+                                  cel.bind(
+                                    statusContexts,
+                                    rollupItems
+                                      .filter(s, "__typename" in s && s["__typename"] == "StatusContext")
+                                      .map(sc, cel.bind(
+                                        scState,
+                                        ("state" in sc && sc.state != null) ? string(sc.state).upperAscii() : "",
+                                        {
+                                          "name": ("context" in sc && sc.context != null) ? string(sc.context) : "status-context",
+                                          "status": scState in ["PENDING", "EXPECTED"] ? "pending" : "completed",
+                                          "conclusion": scState.lowerAscii(),
+                                          "bucket": scState == "SUCCESS" ? "passing" : (scState in ["PENDING", "EXPECTED"] ? "pending" : "failing"),
+                                          "url": ("targetUrl" in sc && sc.targetUrl != null) ? string(sc.targetUrl) : ""
+                                        }
+                                      )),
+                                    cel.bind(
+                                      checks,
+                                      latestCheckRuns.map(c, cel.bind(
+                                        st,
+                                        ("status" in c && c.status != null) ? string(c.status).lowerAscii() : "",
+                                        cel.bind(
+                                          concl,
+                                          ("conclusion" in c && c.conclusion != null) ? string(c.conclusion).lowerAscii() : "",
+                                          {
+                                            "name": ("name" in c && c.name != null) ? string(c.name) : "unknown",
+                                            "status": st,
+                                            "conclusion": concl,
+                                            "bucket": st != "completed" ? "pending" : (concl in ["success", "neutral", "skipped"] ? "passing" : "failing"),
+                                            "url": ("html_url" in c && c.html_url != null) ? string(c.html_url) : ""
+                                          }
+                                        )
+                                      )) + statusContexts,
+                                      cel.bind(
+                                        passingCnt,
+                                        size(checks.filter(c, c.bucket == "passing")),
+                                        cel.bind(
+                                          failingCnt,
+                                          size(checks.filter(c, c.bucket == "failing")),
+                                          cel.bind(
+                                            pendingCnt,
+                                            size(checks.filter(c, c.bucket == "pending")),
+                                            cel.bind(
+                                              rawThreads,
+                                              _.args.threads != null ? _.args.threads : [],
+                                              cel.bind(
+                                                unresolvedThreads,
+                                                rawThreads
+                                                  .filter(t, !("isResolved" in t && t.isResolved == true))
+                                                  .map(t, {
+                                                    "id": ("id" in t && t.id != null) ? string(t.id) : "",
+                                                    "isResolved": false,
+                                                    "isOutdated": "isOutdated" in t && t.isOutdated == true,
+                                                    "path": ("path" in t && t.path != null) ? string(t.path) : "",
+                                                    "line": ("line" in t && t.line != null) ? int(t.line) : 0,
+                                                    "commentsTruncated": "comments" in t && t.comments != null && "pageInfo" in t.comments && t.comments.pageInfo != null && "hasNextPage" in t.comments.pageInfo && t.comments.pageInfo.hasNextPage == true,
+                                                    "comments": ("comments" in t && t.comments != null && "nodes" in t.comments && t.comments.nodes != null)
+                                                      ? t.comments.nodes.map(cm, {
+                                                          "id": ("id" in cm && cm.id != null) ? string(cm.id) : "",
+                                                          "databaseId": ("databaseId" in cm && cm.databaseId != null) ? int(cm.databaseId) : 0,
+                                                          "author": ("author" in cm && cm.author != null && "login" in cm.author && cm.author.login != null) ? string(cm.author.login) : "unknown",
+                                                          "createdAt": ("createdAt" in cm && cm.createdAt != null) ? string(cm.createdAt) : "",
+                                                          "url": ("url" in cm && cm.url != null) ? string(cm.url) : "",
+                                                          "body": ("body" in cm && cm.body != null) ? string(cm.body) : ""
+                                                        })
+                                                      : []
+                                                  }),
+                                                cel.bind(
+                                                  rawReviews,
+                                                  _.args.reviews != null ? _.args.reviews : [],
+                                                  cel.bind(
+                                                    copilotReviews,
+                                                    rawReviews.filter(r, "author" in r && r.author != null && "login" in r.author && r.author.login != null && regex.match("(?i)^copilot(-pull-request-reviewer)?(\\[bot\\])?$", string(r.author.login))),
+                                                    cel.bind(
+                                                      quotaError,
+                                                      size(copilotReviews) > 0 && regex.match("(?i)(unable to review|insufficient remaining quota)", ("body" in copilotReviews[size(copilotReviews) - 1] && copilotReviews[size(copilotReviews) - 1].body != null ? string(copilotReviews[size(copilotReviews) - 1].body) : "")),
+                                                      cel.bind(
+                                                        validCopilot,
+                                                        copilotReviews.filter(r, !regex.match("(?i)(unable to review|insufficient remaining quota)", ("body" in r && r.body != null ? string(r.body) : ""))),
+                                                        cel.bind(
+                                                          latestValid,
+                                                          size(validCopilot) > 0 ? validCopilot[size(validCopilot) - 1] : {},
+                                                          cel.bind(
+                                                            latestOid,
+                                                            ("commit" in latestValid && latestValid.commit != null && "oid" in latestValid.commit && latestValid.commit.oid != null) ? string(latestValid.commit.oid) : "",
+                                                            cel.bind(
+                                                              latestBody,
+                                                              ("body" in latestValid && latestValid.body != null) ? string(latestValid.body) : "",
+                                                              cel.bind(
+                                                                cleanedBody,
+                                                                regex.replace(
+                                                                  latestBody,
+                                                                  "(?is)<details>\\s*<summary[^>]*>\\s*(?:<strong>\\s*)?(?:what\\s+changed\\s+in\\s+this\\s+pr|show\\s+a\\s+summary\\s+per\\s+file|resolved\\s+since\\s+last\\s+review|files?\\s+reviewed).*?</summary>.*?</details>",
+                                                                  ""
+                                                                ),
+                                                                cel.bind(
+                                                                  openMatches,
+                                                                  regex.findAll("(?i)<strong>\\s*[0-9]+\\s+open\\s+issues?\\s*</strong>", cleanedBody),
+                                                                  cel.bind(
+                                                                    missedStrongMatches,
+                                                                    regex.findAll("(?i)<strong>\\s*[0-9]+\\s+previously\\s+missed(?:\\s+issues?)?\\s*</strong>", cleanedBody),
+                                                                    cel.bind(
+                                                                      collapsedSummaryMatches,
+                                                                      regex.findAll(
+                                                                        "(?is)<summary[^>]*>\\s*(?:<strong>\\s*)?(?:suppressed\\s+(?:comments?|issues?)|previously\\s+missed(?:\\s+issues?)?|comments?\\s+(?:outside\\s+diff|not\\s+shown)|out-of-diff\\s+comments?|additional\\s+comments?).*?</summary>",
+                                                                        cleanedBody
+                                                                      ).filter(m, !(size(missedStrongMatches) > 0 && regex.match("(?i)previously\\s+missed", m))),
+                                                                      cel.bind(
+                                                                        rawOpenBody,
+                                                                        (size(openMatches) > 0 ? int(regex.replace(openMatches[0], "(?is)^.*?([0-9]+).*$", "$1")) : 0) +
+                                                                        (size(missedStrongMatches) > 0
+                                                                          ? int(regex.replace(missedStrongMatches[0], "(?is)^.*?([0-9]+).*$", "$1"))
+                                                                          : 0) +
+                                                                        (size(collapsedSummaryMatches) > 0
+                                                                          ? (regex.match("[0-9]+", collapsedSummaryMatches[0])
+                                                                              ? int(regex.replace(collapsedSummaryMatches[0], "(?is)^.*?([0-9]+).*$", "$1")) + (size(collapsedSummaryMatches) - 1)
+                                                                              : size(collapsedSummaryMatches))
+                                                                          : 0),
+                                                                        cel.bind(
+                                                                          openBodyIssuesCount,
+                                                                          rawOpenBody > 0
+                                                                            ? rawOpenBody
+                                                                            : (regex.match("(?i)(changes\\s+recommended|needs\\s+a\\s+closer\\s+look|<details[\\s>])", cleanedBody) ? 1 : 0),
+                                                                          cel.bind(
+                                                                            timelineEvents,
+                                                                            (_.args.timeline != null ? _.args.timeline : []).filter(e,
+                                                                              "event" in e && e.event != null && (
+                                                                                string(e.event) in ["copilot_work_started", "copilot_work_finished", "copilot_work_finished_failure"] ||
+                                                                                (string(e.event) in ["review_requested", "review_request_removed"] && "requested_reviewer" in e && e.requested_reviewer != null && "login" in e.requested_reviewer && e.requested_reviewer.login != null && regex.match("(?i)^copilot(-pull-request-reviewer)?(\\[bot\\])?$", string(e.requested_reviewer.login))) ||
+                                                                                (string(e.event) == "reviewed" && (("actor" in e && e.actor != null && "login" in e.actor && e.actor.login != null && regex.match("(?i)^copilot(-pull-request-reviewer)?(\\[bot\\])?$", string(e.actor.login))) || ("user" in e && e.user != null && "login" in e.user && e.user.login != null && regex.match("(?i)^copilot(-pull-request-reviewer)?(\\[bot\\])?$", string(e.user.login)))))
+                                                                              )
+                                                                            ),
+                                                                            cel.bind(
+                                                                              activeRequest,
+                                                                              ("reviewRequests" in prMeta && prMeta.reviewRequests != null && prMeta.reviewRequests.exists(rr, ("login" in rr && rr.login != null && regex.match("(?i)^copilot(-pull-request-reviewer)?(\\[bot\\])?$", string(rr.login))) || ("requestedReviewer" in rr && rr.requestedReviewer != null && "login" in rr.requestedReviewer && rr.requestedReviewer.login != null && regex.match("(?i)^copilot(-pull-request-reviewer)?(\\[bot\\])?$", string(rr.requestedReviewer.login))))),
+                                                                              cel.bind(
+                                                                                inFlight,
+                                                                                activeRequest ||
+                                                                                  rawChecks.exists(c, ("name" in c && c.name == "copilot-pull-request-reviewer") && ("status" in c && c.status != null && string(c.status).lowerAscii() != "completed")) ||
+                                                                                  (size(timelineEvents) > 0 && string(timelineEvents[size(timelineEvents) - 1].event) in ["review_requested", "copilot_work_started"]),
+                                                                                cel.bind(
+                                                                                  coversHead,
+                                                                                  latestOid != "" && headOid != "" && latestOid == headOid,
+                                                                                  cel.bind(
+                                                                                    rawComments,
+                                                                                    size(_.args.paginatedComments) > 0
+                                                                                      ? _.args.paginatedComments
+                                                                                      : (_.args.comments != null ? _.args.comments : []),
+                                                                                    cel.bind(
+                                                                                      expectedCommentCount,
+                                                                                      ("comments" in prMeta && prMeta.comments != null && "totalCount" in prMeta.comments && prMeta.comments.totalCount != null)
+                                                                                        ? int(prMeta.comments.totalCount)
+                                                                                        : size(rawComments),
+                                                                                      cel.bind(
+                                                                                        commentsTruncated,
+                                                                                        expectedCommentCount > size(rawComments),
+                                                                                        {
+                                                                                          "repo": _.args.owner + "/" + _.args.repo,
+                                                                                          "pr": int(prMeta.number),
+                                                                                          "title": ("title" in prMeta && prMeta.title != null) ? string(prMeta.title) : "",
+                                                                                          "url": ("url" in prMeta && prMeta.url != null) ? string(prMeta.url) : "",
+                                                                                          "state": ("state" in prMeta && prMeta.state != null) ? string(prMeta.state) : "",
+                                                                                          "isDraft": "isDraft" in prMeta && prMeta.isDraft == true,
+                                                                                          "reviewDecision": ("reviewDecision" in prMeta && prMeta.reviewDecision != null) ? string(prMeta.reviewDecision) : "",
+                                                                                          "headRefName": ("headRefName" in prMeta && prMeta.headRefName != null) ? string(prMeta.headRefName) : "",
+                                                                                          "headRefOid": headOid,
+                                                                                          "baseRefName": baseRef,
+                                                                                          "ci": {
+                                                                                            "total": size(checks),
+                                                                                            "passing": passingCnt,
+                                                                                            "failing": failingCnt,
+                                                                                            "pending": pendingCnt,
+                                                                                            "truncated": checksTruncated,
+                                                                                            "allPassing": failingCnt == 0 && pendingCnt == 0 && !checksTruncated && !(rollupState in ["FAILURE", "ERROR", "PENDING", "EXPECTED"]),
+                                                                                            "checks": checks
+                                                                                          },
+                                                                                          "copilot": {
+                                                                                            "identified": size(copilotReviews) > 0 || size(timelineEvents) > 0 || activeRequest,
+                                                                                            "coversHead": coversHead,
+                                                                                            "cleanOnHead": coversHead && !quotaError && !inFlight && openBodyIssuesCount == 0 && size(unresolvedThreads) == 0,
+                                                                                            "quotaError": quotaError,
+                                                                                            "inFlight": inFlight,
+                                                                                            "openBodyIssuesCount": openBodyIssuesCount,
+                                                                                            "latestReviewOid": latestOid,
+                                                                                            "coverageStatement": coversHead
+                                                                                              ? ("the bot's latest review covers HEAD [review " + latestOid + " | HEAD " + headOid + "]")
+                                                                                              : ("the bot's latest review does not cover HEAD [review " + (latestOid != "" ? latestOid : "none") + " | HEAD " + headOid + "]")
+                                                                                          },
+                                                                                          "threads": {
+                                                                                            "totalCount": size(rawThreads),
+                                                                                            "unresolvedCount": size(unresolvedThreads),
+                                                                                            "items": unresolvedThreads
+                                                                                          },
+                                                                                          "reviews": rawReviews
+                                                                                            .filter(r, "body" in r && r.body != null && string(r.body).trim() != "")
+                                                                                            .map(r, {
+                                                                                              "id": ("id" in r && r.id != null) ? string(r.id) : "",
+                                                                                              "author": ("author" in r && r.author != null && "login" in r.author && r.author.login != null) ? string(r.author.login) : "unknown",
+                                                                                              "state": ("state" in r && r.state != null) ? string(r.state) : "",
+                                                                                              "submittedAt": ("submittedAt" in r && r.submittedAt != null) ? string(r.submittedAt) : "",
+                                                                                              "commitOid": ("commit" in r && r.commit != null && "oid" in r.commit && r.commit.oid != null) ? string(r.commit.oid) : "",
+                                                                                              "body": string(r.body)
+                                                                                            }),
+                                                                                          "commentsTruncated": commentsTruncated,
+                                                                                          "comments": rawComments.map(cm, {
+                                                                                            "id": ("node_id" in cm && cm.node_id != null) ? string(cm.node_id) : (("id" in cm && cm.id != null) ? string(cm.id) : ""),
+                                                                                            "author": ("author" in cm && cm.author != null && "login" in cm.author && cm.author.login != null)
+                                                                                              ? string(cm.author.login)
+                                                                                              : (("user" in cm && cm.user != null && "login" in cm.user && cm.user.login != null) ? string(cm.user.login) : "unknown"),
+                                                                                            "createdAt": ("createdAt" in cm && cm.createdAt != null) ? string(cm.createdAt) : (("created_at" in cm && cm.created_at != null) ? string(cm.created_at) : ""),
+                                                                                            "updatedAt": ("updatedAt" in cm && cm.updatedAt != null) ? string(cm.updatedAt) : (("updated_at" in cm && cm.updated_at != null) ? string(cm.updated_at) : ""),
+                                                                                            "url": ("html_url" in cm && cm.html_url != null) ? string(cm.html_url) : (("url" in cm && cm.url != null) ? string(cm.url) : ""),
+                                                                                            "body": ("body" in cm && cm.body != null) ? string(cm.body) : ""
+                                                                                          })
+                                                                                        }
+                                                                                      )
+                                                                                    )
+                                                                                  )
+                                                                                )
+                                                                              )
+                                                                            )
+                                                                          )
+                                                                        )
+                                                                      )
+                                                                    )
+                                                                  )
+                                                                )
+                                                              )
+                                                            )
+                                                          )
+                                                        )
+                                                      )
+                                                    )
+                                                  )
+                                                )
+                                              )
+                                            )
+                                          )
+                                        )
+                                      )
+                                    )
+                                  )
+                                )
+                              )
+                            )
+                          )
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            )
+
+    shape_pr_readiness:
+      description: Combine a structured pull request snapshot with a 3-way git merge-check result to compute fail-closed merge readiness
+      provider: static
+      args:
+        snapshot:
+          type: object
+          required: true
+        mergeCheck:
+          type: object
+          default: {}
+      inputs:
+        value:
+          expr: |
+            cel.bind(
+              snap,
+              _.args.snapshot,
+              cel.bind(
+                mc,
+                _.args.mergeCheck != null ? _.args.mergeCheck : {},
+                cel.bind(
+                  mergeClean,
+                  "clean" in mc && mc.clean == true,
+                  map.merge(
+                    snap,
+                    {
+                      "mergeClean": mergeClean,
+                      "conflictedFiles": ("conflictedFiles" in mc && mc.conflictedFiles != null) ? mc.conflictedFiles : [],
+                      "readyToMerge": !snap.isDraft &&
+                        snap.state.upperAscii() == "OPEN" &&
+                        (snap.reviewDecision == "" || snap.reviewDecision == "APPROVED") &&
+                        snap.ci.allPassing &&
+                        !snap.ci.truncated &&
+                        !snap.commentsTruncated &&
+                        !snap.threads.items.exists(t, t.commentsTruncated) &&
+                        snap.threads.unresolvedCount == 0 &&
+                        !snap.copilot.inFlight &&
+                        !snap.copilot.quotaError &&
+                        (snap.copilot.identified ? snap.copilot.cleanOnHead : true) &&
+                        mergeClean
+                    }
+                  )
+                )
+              )
+            )
+
   resolvers:
     platform:
       description: Runtime OS and CPU architecture for tool installation
@@ -188,14 +572,14 @@ spec:
               expression: "_.default_agy_config_dir"
 
     install_gh:
-      description: Verify GitHub CLI (gh) is available and install it to user_bin_dir if missing
+      description: Verify GitHub CLI (gh) is available and install it to user_bin_dir if missing (opt-in; scafctl git and github plugins handle default workflows)
       type: bool
       resolve:
         with:
           - provider: parameter
             inputs:
               key: install_gh
-              default: true
+              default: false
 
     gh_version:
       description: Pinned GitHub CLI version installed when gh is missing
@@ -322,7 +706,7 @@ spec:
               expression: '(!_.existing_opencode_jsonc.exists && _.existing_opencode_json.exists) ? "opencode.json" : "opencode.jsonc"'
 
     repo_dir:
-      description: Target repository directory for init-repo, go-ci, and bake-ci-image
+      description: Target repository directory for init-repo, go-ci, bake-ci-image, pr-snapshot, and pr-readiness
       type: string
       resolve:
         with:
@@ -419,7 +803,7 @@ spec:
             message: "jira_project must be an uppercase Jira project key (for example, PROJ or PLAT)"
 
     owner:
-      description: GitHub organization or user login for configure-github
+      description: GitHub organization or user login for configure-github, pr-snapshot, and pr-readiness (auto-detected from origin remote when pr > 0 and omitted)
       type: string
       resolve:
         with:
@@ -438,7 +822,7 @@ spec:
             message: "owner must contain only GitHub login characters (alphanumeric, hyphen, underscore, dot)"
 
     repo:
-      description: GitHub repository name for configure-github
+      description: GitHub repository name for configure-github, pr-snapshot, and pr-readiness (auto-detected from origin remote when pr > 0 and omitted)
       type: string
       resolve:
         with:
@@ -455,6 +839,92 @@ spec:
               match: '^[A-Za-z0-9_.-]+$'
               expression: '__self != "." && __self != ".."'
             message: "repo must contain only GitHub repository name characters (alphanumeric, hyphen, underscore, dot)"
+
+    pr:
+      description: Pull request number for pr-snapshot and pr-readiness (0 disables PR git/github inspection resolvers)
+      type: int
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: pr
+              default: 0
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              expression: "__self >= 0"
+            message: "pr must be 0 or a positive pull request number"
+
+    git_remote:
+      description: Origin remote metadata resolved from repo_dir only when pr > 0 and owner or repo is omitted
+      internal: true
+      resolve:
+        with:
+          - provider: git
+            when:
+              expr: '_.pr > 0 && (_.owner == "" || _.repo == "")'
+            continueOnError: true
+            inputs:
+              operation: remote
+              path:
+                rslvr: repo_dir
+              remote: origin
+          - provider: static
+            inputs:
+              value:
+                org: ""
+                repo: ""
+
+    pr_owner:
+      description: Effective GitHub repository owner for pr-snapshot and pr-readiness
+      internal: true
+      type: string
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: '_.owner != "" ? _.owner : ("org" in _.git_remote && _.git_remote.org != null ? string(_.git_remote.org) : "")'
+      validate:
+        with:
+          - provider: validation
+            when:
+              expr: '__self != ""'
+            inputs:
+              match: '^[A-Za-z0-9_.-]+$'
+              expression: '__self != "." && __self != ".."'
+            message: "pr_owner must contain only GitHub login characters"
+
+    pr_repo:
+      description: Effective GitHub repository name for pr-snapshot and pr-readiness
+      internal: true
+      type: string
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: '_.repo != "" ? _.repo : ("repo" in _.git_remote && _.git_remote.repo != null ? string(_.git_remote.repo) : "")'
+      validate:
+        with:
+          - provider: validation
+            when:
+              expr: '__self != ""'
+            inputs:
+              match: '^[A-Za-z0-9_.-]+$'
+              expression: '__self != "." && __self != ".."'
+            message: "pr_repo must contain only GitHub repository name characters"
+
+    pr_fixture:
+      description: Offline fixture payload injected by functional tests for shape_pr_snapshot and shape_pr_readiness
+      internal: true
+      explicit: true
+      type: object
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: pr_fixture
+              default: {}
 
     require_signed_commits:
       description: Enforce signed commits across all branches in configure-github
@@ -1174,7 +1644,7 @@ spec:
                               !("permissions" in _.existing_config_object) || _.existing_config_object.permissions == null || size(_.existing_config_object.permissions) == 0
                                 ? _.starter_config_object.permissions
                                 : _.existing_config_object.permissions + _.starter_config_object.permissions.filter(sp,
-                                    sp.resource != "*" &&
+                                    (sp.resource != "*" || !(_.existing_config_object.permissions.exists(ep, ep.action == sp.action))) &&
                                     !(_.existing_config_object.permissions.exists(ep, ep.action == sp.action && ep.resource == sp.resource))
                                   )
                             )
@@ -2456,6 +2926,426 @@ spec:
             required_approvals:
               rslvr: required_approvals
 
+      verify-pr-target:
+        displayName: Verify Pull Request Target Parameters
+        description: Ensure pr > 0 and owner/repo are resolved (via explicit parameters or git origin remote) before querying GitHub
+        explicit: true
+        provider: exec
+        inputs:
+          env:
+            PR_NUM:
+              expr: "string(_.pr)"
+            GH_OWNER:
+              rslvr: pr_owner
+            GH_REPO:
+              rslvr: pr_repo
+          command: |
+            if [ "$PR_NUM" -le 0 ]; then
+              echo "A positive pull request number (pr=<N>) is required for pr-snapshot and pr-readiness." >&2
+              exit 1
+            fi
+            if [ -z "$GH_OWNER" ] || [ -z "$GH_REPO" ]; then
+              echo "Could not resolve owner/repo from git origin remote in repo_dir; pass owner=<org-or-user> and repo=<repo-name>." >&2
+              exit 1
+            fi
+            echo "Inspecting pull request: ${GH_OWNER}/${GH_REPO}#${PR_NUM}"
+
+      pr-fetch-metadata:
+        displayName: Fetch Pull Request Metadata
+        description: Retrieve pull request head/base refs, draft state, and review decision via GitHub GraphQL
+        explicit: true
+        dependsOn:
+          - verify-pr-target
+        when:
+          expr: '_.pr > 0 && _.pr_owner != "" && _.pr_repo != ""'
+        provider: github
+        inputs:
+          operation: get_pull_request
+          owner:
+            rslvr: pr_owner
+          repo:
+            rslvr: pr_repo
+          number:
+            rslvr: pr
+
+      pr-fetch-checks:
+        displayName: Fetch Pull Request Head Check Runs
+        description: List CI check runs on the pull request head commit OID
+        explicit: true
+        dependsOn:
+          - pr-fetch-metadata
+        when:
+          expr: '_.pr > 0 && _.pr_owner != "" && _.pr_repo != ""'
+        provider: github
+        inputs:
+          operation: list_check_runs
+          owner:
+            rslvr: pr_owner
+          repo:
+            rslvr: pr_repo
+          ref:
+            expr: '__actions["pr-fetch-metadata"].results.result.headRefOid'
+
+      pr-fetch-checks-paginated:
+        displayName: Fetch Paginated Pull Request Check Runs
+        description: Follow RFC 8288 Link headers across all check-run pages when total_count exceeds the initial page
+        explicit: true
+        dependsOn:
+          - pr-fetch-metadata
+          - pr-fetch-checks
+        when:
+          expr: |
+            _.pr > 0 && _.pr_owner != "" && _.pr_repo != "" &&
+            "pr-fetch-checks" in __actions &&
+            __actions["pr-fetch-checks"].results != null &&
+            "result" in __actions["pr-fetch-checks"].results &&
+            __actions["pr-fetch-checks"].results.result != null &&
+            "total_count" in __actions["pr-fetch-checks"].results.result &&
+            __actions["pr-fetch-checks"].results.result.total_count != null &&
+            int(__actions["pr-fetch-checks"].results.result.total_count) > size(
+              ("check_runs" in __actions["pr-fetch-checks"].results.result && __actions["pr-fetch-checks"].results.result.check_runs != null)
+                ? __actions["pr-fetch-checks"].results.result.check_runs
+                : []
+            )
+        provider: http
+        inputs:
+          method: GET
+          authProvider: github
+          acceptableStatusCodes:
+            - 200
+          autoParseJson: true
+          headers:
+            Accept: "application/vnd.github+json"
+          url:
+            expr: |
+              cel.bind(
+                prUrl,
+                ("url" in __actions["pr-fetch-metadata"].results.result && __actions["pr-fetch-metadata"].results.result.url != null)
+                  ? string(__actions["pr-fetch-metadata"].results.result.url)
+                  : "https://github.com/",
+                (prUrl.startsWith("https://github.com/") ? "https://api.github.com" : regex.replace(prUrl, "^(https?://[^/]+)/.*$", "$1/api/v3")) +
+                  "/repos/" + _.pr_owner + "/" + _.pr_repo + "/commits/" + string(__actions["pr-fetch-metadata"].results.result.headRefOid) + "/check-runs?per_page=100"
+              )
+          pagination:
+            strategy: linkHeader
+            maxPages: 20
+            collectPath: "body.check_runs"
+
+      pr-fetch-threads:
+        displayName: Fetch Pull Request Review Threads
+        description: Enumerate paginated GraphQL inline review threads and comments
+        explicit: true
+        dependsOn:
+          - verify-pr-target
+        when:
+          expr: '_.pr > 0 && _.pr_owner != "" && _.pr_repo != ""'
+        provider: github
+        inputs:
+          operation: list_review_threads
+          owner:
+            rslvr: pr_owner
+          repo:
+            rslvr: pr_repo
+          number:
+            rslvr: pr
+          per_page: 100
+
+      pr-fetch-reviews:
+        displayName: Fetch Pull Request Reviews
+        description: Enumerate paginated pull request review bodies and reviewed commit OIDs
+        explicit: true
+        dependsOn:
+          - verify-pr-target
+        when:
+          expr: '_.pr > 0 && _.pr_owner != "" && _.pr_repo != ""'
+        provider: github
+        inputs:
+          operation: list_pr_reviews
+          owner:
+            rslvr: pr_owner
+          repo:
+            rslvr: pr_repo
+          number:
+            rslvr: pr
+          per_page: 100
+
+      pr-fetch-comments:
+        displayName: Fetch Pull Request General Comments
+        description: Enumerate general pull request comments from bots and maintainers
+        explicit: true
+        dependsOn:
+          - verify-pr-target
+        when:
+          expr: '_.pr > 0 && _.pr_owner != "" && _.pr_repo != ""'
+        provider: github
+        inputs:
+          operation: list_pr_comments
+          owner:
+            rslvr: pr_owner
+          repo:
+            rslvr: pr_repo
+          number:
+            rslvr: pr
+
+      pr-fetch-comments-paginated:
+        displayName: Fetch Paginated Pull Request General Comments
+        description: Follow RFC 8288 Link headers across all general PR comments when totalCount exceeds the initial page
+        explicit: true
+        dependsOn:
+          - pr-fetch-metadata
+          - pr-fetch-comments
+        when:
+          expr: |
+            _.pr > 0 && _.pr_owner != "" && _.pr_repo != "" &&
+            "pr-fetch-metadata" in __actions &&
+            __actions["pr-fetch-metadata"].results != null &&
+            "result" in __actions["pr-fetch-metadata"].results &&
+            __actions["pr-fetch-metadata"].results.result != null &&
+            "comments" in __actions["pr-fetch-metadata"].results.result &&
+            __actions["pr-fetch-metadata"].results.result.comments != null &&
+            "totalCount" in __actions["pr-fetch-metadata"].results.result.comments &&
+            __actions["pr-fetch-metadata"].results.result.comments.totalCount != null &&
+            int(__actions["pr-fetch-metadata"].results.result.comments.totalCount) > size(
+              ("pr-fetch-comments" in __actions && __actions["pr-fetch-comments"].results != null && "result" in __actions["pr-fetch-comments"].results && __actions["pr-fetch-comments"].results.result != null)
+                ? __actions["pr-fetch-comments"].results.result
+                : []
+            )
+        provider: http
+        inputs:
+          method: GET
+          authProvider: github
+          acceptableStatusCodes:
+            - 200
+          autoParseJson: true
+          headers:
+            Accept: "application/vnd.github+json"
+          url:
+            expr: |
+              cel.bind(
+                prUrl,
+                ("url" in __actions["pr-fetch-metadata"].results.result && __actions["pr-fetch-metadata"].results.result.url != null)
+                  ? string(__actions["pr-fetch-metadata"].results.result.url)
+                  : "https://github.com/",
+                (prUrl.startsWith("https://github.com/") ? "https://api.github.com" : regex.replace(prUrl, "^(https?://[^/]+)/.*$", "$1/api/v3")) +
+                  "/repos/" + _.pr_owner + "/" + _.pr_repo + "/issues/" + string(_.pr) + "/comments?per_page=100"
+              )
+          pagination:
+            strategy: linkHeader
+            maxPages: 20
+            collectPath: "body"
+
+      pr-fetch-timeline:
+        displayName: Fetch Pull Request Timeline Events
+        description: Enumerate paginated timeline events to detect in-flight GitHub Copilot review runs
+        explicit: true
+        dependsOn:
+          - verify-pr-target
+        when:
+          expr: '_.pr > 0 && _.pr_owner != "" && _.pr_repo != ""'
+        provider: github
+        inputs:
+          operation: list_issue_timeline
+          owner:
+            rslvr: pr_owner
+          repo:
+            rslvr: pr_repo
+          number:
+            rslvr: pr
+          per_page: 100
+
+      pr-snapshot:
+        displayName: Pull Request Feedback & CI Snapshot
+        description: Shape structured CI rollup, Copilot HEAD review coverage, unresolved inline review threads, review bodies, and comments
+        explicit: true
+        dependsOn:
+          - pr-fetch-checks
+          - pr-fetch-checks-paginated
+          - pr-fetch-threads
+          - pr-fetch-reviews
+          - pr-fetch-comments
+          - pr-fetch-comments-paginated
+          - pr-fetch-timeline
+        when:
+          expr: '_.pr > 0 && _.pr_owner != "" && _.pr_repo != ""'
+        call: shape_pr_snapshot
+        args:
+          owner:
+            rslvr: pr_owner
+          repo:
+            rslvr: pr_repo
+          prMeta:
+            expr: '__actions["pr-fetch-metadata"].results.result'
+          checkRunsResult:
+            expr: '__actions["pr-fetch-checks"].results.result != null ? __actions["pr-fetch-checks"].results.result : {}'
+          paginatedCheckRuns:
+            expr: |
+              ("pr-fetch-checks-paginated" in __actions && __actions["pr-fetch-checks-paginated"].results != null && "body" in __actions["pr-fetch-checks-paginated"].results && __actions["pr-fetch-checks-paginated"].results.body != null)
+                ? __actions["pr-fetch-checks-paginated"].results.body
+                : []
+          threads:
+            expr: '__actions["pr-fetch-threads"].results.result != null ? __actions["pr-fetch-threads"].results.result : []'
+          reviews:
+            expr: '__actions["pr-fetch-reviews"].results.result != null ? __actions["pr-fetch-reviews"].results.result : []'
+          comments:
+            expr: '__actions["pr-fetch-comments"].results.result != null ? __actions["pr-fetch-comments"].results.result : []'
+          paginatedComments:
+            expr: |
+              ("pr-fetch-comments-paginated" in __actions && __actions["pr-fetch-comments-paginated"].results != null && "body" in __actions["pr-fetch-comments-paginated"].results && __actions["pr-fetch-comments-paginated"].results.body != null)
+                ? __actions["pr-fetch-comments-paginated"].results.body
+                : []
+          timeline:
+            expr: '__actions["pr-fetch-timeline"].results.result != null ? __actions["pr-fetch-timeline"].results.result : []'
+
+      pr-fetch-git-refs:
+        displayName: Refresh Target Base & Pull Request Head Git Refs
+        description: Fail-closed fetch of the target PR repository base branch and pull/<pr>/head into isolated refs/scafctl-pr/<pr>/* refs
+        explicit: true
+        dependsOn:
+          - pr-fetch-metadata
+        when:
+          expr: '_.pr > 0 && _.pr_owner != "" && _.pr_repo != ""'
+        provider: exec
+        timeout: 2m
+        inputs:
+          env:
+            REPO_DIR:
+              rslvr: repo_dir
+            GH_OWNER:
+              rslvr: pr_owner
+            GH_REPO:
+              rslvr: pr_repo
+            PR_URL:
+              expr: '("url" in __actions["pr-fetch-metadata"].results.result && __actions["pr-fetch-metadata"].results.result.url != null) ? string(__actions["pr-fetch-metadata"].results.result.url) : ""'
+            BASE_REF:
+              expr: '__actions["pr-fetch-metadata"].results.result.baseRefName'
+            HEAD_OID:
+              expr: '__actions["pr-fetch-metadata"].results.result.headRefOid'
+            PR_NUM:
+              expr: "string(_.pr)"
+          command: |
+            set -e
+            case "$BASE_REF" in
+              "" | -*)
+                echo "Invalid pull request base branch name: ${BASE_REF}" >&2
+                exit 1
+                ;;
+            esac
+            GIT_ORIGIN="https://github.com"
+            TARGET_HOST="github.com"
+            case "$PR_URL" in
+              http://*/* | https://*/*)
+                GIT_ORIGIN="$(printf '%s' "$PR_URL" | sed -E 's#^(https?://[^/]+)/.*$#\1#')"
+                TARGET_HOST="$(printf '%s' "$GIT_ORIGIN" | sed -E 's#^https?://([^:/]+)(:[0-9]+)?$#\1#' | tr '[:upper:]' '[:lower:]')"
+                ;;
+            esac
+            TARGET_SLUG="$(printf '%s/%s' "$GH_OWNER" "$GH_REPO" | tr '[:upper:]' '[:lower:]')"
+            FETCH_SOURCE=""
+            for REMOTE_NAME in $(git -C "$REPO_DIR" remote); do
+              RAW_URL="$(git -C "$REPO_DIR" remote get-url "$REMOTE_NAME" 2>/dev/null || true)"
+              CLEAN_URL="${RAW_URL%/}"
+              CLEAN_URL="${CLEAN_URL%.git}"
+              NORM_URL="$(printf '%s' "$CLEAN_URL" | tr '[:upper:]' '[:lower:]')"
+              REMOTE_TARGET="$(printf '%s' "$NORM_URL" | sed -E 's#^(https?|ssh|git)://([^/@]+@)?([^:/]+)(:[0-9]+)?/#\3/#; s#^([^/@:]+@)?([^:/]+):([^/]+/[^/]+)$#\2/\3#')"
+              if [ "$REMOTE_TARGET" = "${TARGET_HOST}/${TARGET_SLUG}" ]; then
+                if [ "$REMOTE_NAME" = "origin" ]; then
+                  FETCH_SOURCE="$REMOTE_NAME"
+                  break
+                fi
+                if [ -z "$FETCH_SOURCE" ]; then
+                  FETCH_SOURCE="$REMOTE_NAME"
+                fi
+              fi
+            done
+            if [ -z "$FETCH_SOURCE" ]; then
+              FETCH_SOURCE="${GIT_ORIGIN}/${GH_OWNER}/${GH_REPO}.git"
+            fi
+            git -C "$REPO_DIR" fetch --quiet "$FETCH_SOURCE" \
+              "+refs/heads/${BASE_REF}:refs/scafctl-pr/${PR_NUM}/base" \
+              "+refs/pull/${PR_NUM}/head:refs/scafctl-pr/${PR_NUM}/head"
+            FETCHED_HEAD="$(git -C "$REPO_DIR" rev-parse "refs/scafctl-pr/${PR_NUM}/head")"
+            if [ "$FETCHED_HEAD" != "$HEAD_OID" ]; then
+              echo "Pull request #${PR_NUM} head advanced during readiness check (${HEAD_OID} -> ${FETCHED_HEAD}); rerun pr-readiness to inspect the latest commit." >&2
+              exit 1
+            fi
+
+      pr-check-merge:
+        displayName: Check Pull Request 3-Way Merge Against Target Base Branch
+        description: Verify whether the pull request head commit merges cleanly into refs/scafctl-pr/<pr>/base without touching the working tree
+        explicit: true
+        dependsOn:
+          - pr-fetch-git-refs
+        when:
+          expr: '_.pr > 0 && _.pr_owner != "" && _.pr_repo != ""'
+        provider: git
+        inputs:
+          operation: merge-check
+          path:
+            rslvr: repo_dir
+          base:
+            expr: '"refs/scafctl-pr/" + string(_.pr) + "/base"'
+          head:
+            expr: '__actions["pr-fetch-metadata"].results.result.headRefOid'
+
+      pr-readiness:
+        displayName: Pull Request Merge Readiness Report
+        description: Combine pr-snapshot with a fail-closed 3-way git merge-check against the target PR repository base branch
+        explicit: true
+        dependsOn:
+          - pr-snapshot
+          - pr-check-merge
+        when:
+          expr: '_.pr > 0 && _.pr_owner != "" && _.pr_repo != ""'
+        call: shape_pr_readiness
+        args:
+          snapshot:
+            expr: '__actions["pr-snapshot"].results'
+          mergeCheck:
+            expr: '__actions["pr-check-merge"].results'
+
+      pr-evaluate-snapshot-fixture:
+        displayName: Evaluate Pull Request Snapshot Fixture
+        description: Offline evaluation of shape_pr_snapshot for functional regression tests
+        explicit: true
+        when:
+          expr: "size(_.pr_fixture) > 0"
+        call: shape_pr_snapshot
+        args:
+          owner:
+            expr: '("owner" in _.pr_fixture && _.pr_fixture.owner != null) ? string(_.pr_fixture.owner) : "acme"'
+          repo:
+            expr: '("repo" in _.pr_fixture && _.pr_fixture.repo != null) ? string(_.pr_fixture.repo) : "demo"'
+          prMeta:
+            expr: '("prMeta" in _.pr_fixture && _.pr_fixture.prMeta != null) ? _.pr_fixture.prMeta : {"number": 1}'
+          checkRunsResult:
+            expr: '("checkRunsResult" in _.pr_fixture && _.pr_fixture.checkRunsResult != null) ? _.pr_fixture.checkRunsResult : {}'
+          paginatedCheckRuns:
+            expr: '("paginatedCheckRuns" in _.pr_fixture && _.pr_fixture.paginatedCheckRuns != null) ? _.pr_fixture.paginatedCheckRuns : []'
+          threads:
+            expr: '("threads" in _.pr_fixture && _.pr_fixture.threads != null) ? _.pr_fixture.threads : []'
+          reviews:
+            expr: '("reviews" in _.pr_fixture && _.pr_fixture.reviews != null) ? _.pr_fixture.reviews : []'
+          comments:
+            expr: '("comments" in _.pr_fixture && _.pr_fixture.comments != null) ? _.pr_fixture.comments : []'
+          paginatedComments:
+            expr: '("paginatedComments" in _.pr_fixture && _.pr_fixture.paginatedComments != null) ? _.pr_fixture.paginatedComments : []'
+          timeline:
+            expr: '("timeline" in _.pr_fixture && _.pr_fixture.timeline != null) ? _.pr_fixture.timeline : []'
+
+      pr-evaluate-readiness-fixture:
+        displayName: Evaluate Pull Request Readiness Fixture
+        description: Offline evaluation of shape_pr_readiness for functional regression tests
+        explicit: true
+        dependsOn:
+          - pr-evaluate-snapshot-fixture
+        when:
+          expr: "size(_.pr_fixture) > 0"
+        call: shape_pr_readiness
+        args:
+          snapshot:
+            expr: '__actions["pr-evaluate-snapshot-fixture"].results'
+          mergeCheck:
+            expr: '("mergeCheck" in _.pr_fixture && _.pr_fixture.mergeCheck != null) ? _.pr_fixture.mergeCheck : {"clean": true, "conflictedFiles": []}'
+
   testing:
     cases:
       _starter-files:
@@ -2478,8 +3368,10 @@ spec:
             message: Default profile should be cloud
           - expression: '__output.overwrite == false'
             message: Default overwrite should be false
-          - expression: '__output.install_gh == true'
-            message: Default install_gh should be true
+          - expression: '__output.install_gh == false'
+            message: Default install_gh should be false
+          - expression: '__output.pr == 0'
+            message: Default pr should be 0
           - expression: '__output.go_version == "1.26.11"'
             message: Default go_version should be 1.26.11
           - expression: '__output.issue_tracker == "github"'
@@ -2513,13 +3405,15 @@ spec:
 
       scaffold-user-ollama-profile:
         extends: [_starter-files]
-        description: Run default solution workflow with ollama-hybrid profile into a sandboxed config_dir
+        description: Run default solution workflow with ollama-hybrid profile into a sandboxed config_dir and skip gh CLI by default
         command: [run, solution]
-        args: [-r, config_dir=./sandbox-ollama, -r, profile=ollama-hybrid, -r, install_gh=false, -o, json]
+        args: [-r, config_dir=./sandbox-ollama, -r, profile=ollama-hybrid, -o, json]
         exitCode: 0
         assertions:
           - expression: '__output.actions["install-user"].results.profile == "ollama-hybrid"'
             message: Solution workflow with ollama-hybrid should report ollama-hybrid profile
+          - expression: '__output.actions["ensure-gh-cli"].status == "skipped"'
+            message: Default install_gh=false should skip ensure-gh-cli
 
       merge-existing-opencode-json:
         extends: [_starter-files]
@@ -2544,6 +3438,8 @@ spec:
             message: Merged config must retain playwright MCP server while adding scafctl
           - expression: '"ollama" in json.unmarshal(__output.merged_opencode_config).providers'
             message: Merged ollama-hybrid config must include ollama provider definition
+          - expression: 'json.unmarshal(__output.merged_opencode_config).permissions.exists(p, p.action == "scafctl_run_provider" && p.resource == "*" && p.effect == "ask") && json.unmarshal(__output.merged_opencode_config).permissions.exists(p, p.action == "scafctl_run_provider" && p.resource == "*merge_pull_request*" && p.effect == "deny")'
+            message: Merged config must enforce MCP provider approval and merge_pull_request deny rules
 
       merge-existing-opencode-jsonc-comments:
         extends: [_starter-files]
@@ -2908,3 +3804,221 @@ spec:
         assertions:
           - expression: '__output.actions["write-repo-actions"].results.status == "overwritten" && __output.actions["write-repo-actions"].results.backupPath != ""'
             message: Existing actions.yaml should be overwritten with a backup when overwrite=true
+
+      dry-run-pr-snapshot:
+        extends: [_starter-files]
+        description: Verify opt-in pr-snapshot action plans all GitHub PR feedback surface fetches without git merge-check
+        command: [run, solution]
+        args:
+          - -a
+          - pr-snapshot
+          - pr=42
+          - owner=acme
+          - repo=demo
+          - --dry-run
+          - -o
+          - json
+        exitCode: 0
+        assertions:
+          - expression: "__output.dryRun == true"
+            message: pr-snapshot dry-run should report dryRun=true
+          - expression: '__output.actionPlan.exists(a, a.name == "pr-fetch-metadata" && a.provider == "github")'
+            message: pr-snapshot plan should fetch pull request metadata via github provider
+          - expression: '__output.actionPlan.exists(a, a.name == "pr-fetch-checks" && a.provider == "github")'
+            message: pr-snapshot plan should fetch head check runs via github provider
+          - expression: '__output.actionPlan.exists(a, a.name == "pr-fetch-threads" && a.provider == "github")'
+            message: pr-snapshot plan should fetch review threads via github provider
+          - expression: '__output.actionPlan.exists(a, a.name == "pr-fetch-reviews" && a.provider == "github")'
+            message: pr-snapshot plan should fetch pull request reviews via github provider
+          - expression: '__output.actionPlan.exists(a, a.name == "pr-fetch-comments" && a.provider == "github")'
+            message: pr-snapshot plan should fetch general pull request comments via github provider
+          - expression: '__output.actionPlan.exists(a, a.name == "pr-fetch-timeline" && a.provider == "github")'
+            message: pr-snapshot plan should fetch timeline events via github provider
+          - expression: '__output.actionPlan.exists(a, a.name == "pr-fetch-checks-paginated" && a.provider == "http")'
+            message: pr-snapshot plan should include conditional Link-header check-run pagination action
+          - expression: '__output.actionPlan.exists(a, a.name == "pr-fetch-comments-paginated" && a.provider == "http")'
+            message: pr-snapshot plan should include conditional Link-header PR comment pagination action
+          - expression: '__output.actionPlan.exists(a, a.name == "pr-snapshot")'
+            message: pr-snapshot plan should include structured snapshot output action
+          - expression: '!__output.actionPlan.exists(a, a.name == "pr-check-merge")'
+            message: pr-snapshot should not run git merge-check
+
+      dry-run-pr-readiness:
+        extends: [_starter-files]
+        description: Verify opt-in pr-readiness action composes pr-snapshot and local git merge-check
+        command: [run, solution]
+        args:
+          - -a
+          - pr-readiness
+          - pr=42
+          - owner=acme
+          - repo=demo
+          - --dry-run
+          - -o
+          - json
+        exitCode: 0
+        assertions:
+          - expression: "__output.dryRun == true"
+            message: pr-readiness dry-run should report dryRun=true
+          - expression: '__output.actionPlan.exists(a, a.name == "pr-snapshot")'
+            message: pr-readiness plan should include pr-snapshot
+          - expression: '__output.actionPlan.exists(a, a.name == "pr-fetch-git-refs" && a.provider == "exec")'
+            message: pr-readiness plan should refresh base and PR head git refs before merge-check
+          - expression: '__output.actionPlan.exists(a, a.name == "pr-check-merge" && a.provider == "git")'
+            message: pr-readiness plan should run 3-way merge-check via git provider
+          - expression: '__output.actionPlan.exists(a, a.name == "pr-readiness")'
+            message: pr-readiness plan should include merge readiness report action
+
+      auto-detect-pr-git-remote:
+        extends: [_starter-files]
+        description: Auto-detect pr_owner and pr_repo from git origin remote in repo_dir when pr > 0 and explicit owner/repo are omitted
+        init:
+          - command: |
+              mkdir -p ./sandbox-git-remote
+              git -C ./sandbox-git-remote init -q
+              git -C ./sandbox-git-remote remote add origin https://github.com/acme/demo-service.git
+        command: [run, resolver, pr_owner, pr_repo]
+        args:
+          - -r
+          - repo_dir=./sandbox-git-remote
+          - -r
+          - pr=7
+          - -o
+          - json
+        exitCode: 0
+        assertions:
+          - expression: '__output.pr_owner == "acme"'
+            message: pr_owner should auto-detect acme from origin remote
+          - expression: '__output.pr_repo == "demo-service"'
+            message: pr_repo should auto-detect demo-service from origin remote
+
+      skip-pr-git-remote-when-pr-zero:
+        extends: [_starter-files]
+        description: Keep pr_owner and pr_repo empty without executing git remote lookup when pr == 0
+        init:
+          - command: |
+              mkdir -p ./sandbox-git-skip
+              git -C ./sandbox-git-skip init -q
+              git -C ./sandbox-git-skip remote add origin https://github.com/acme/should-not-resolve.git
+        command: [run, resolver, pr_owner, pr_repo]
+        args:
+          - -r
+          - repo_dir=./sandbox-git-skip
+          - -o
+          - json
+        exitCode: 0
+        assertions:
+          - expression: '__output.pr_owner == "" && __output.pr_repo == ""'
+            message: Default pr=0 must skip git remote lookup so non-PR actions never inspect git remotes
+
+      reject-pr-snapshot-without-pr:
+        extends: [_starter-files]
+        description: Fail verify-pr-target and skip GitHub API calls when pr-snapshot is invoked with default pr=0
+        command: [run, solution]
+        args:
+          - -a
+          - pr-snapshot
+          - owner=acme
+          - repo=demo
+          - -o
+          - json
+        exitCode: 6
+        assertions:
+          - expression: '__stderr.contains("A positive pull request number")'
+            message: verify-pr-target should explain that pr=<N> is required
+          - expression: '__stderr.contains("skipped: pr-fetch-metadata")'
+            message: GitHub API actions must be skipped when pr == 0
+
+      reject-negative-pr:
+        extends: [_starter-files]
+        description: Reject negative pull request numbers during resolver validation
+        command: [run, resolver]
+        args: [-r, pr=-1, --on-validation-error, error, -o, json]
+        exitCode: 2
+        assertions:
+          - expression: '__output.__status == "failed"'
+            message: Negative pr parameter should fail validation
+
+      pr-readiness-suppressed-body-finding:
+        extends: [_starter-files]
+        description: Block cleanOnHead and readyToMerge when Copilot posts a collapsed Suppressed comments details block with zero inline threads
+        command: [run, solution]
+        args:
+          - -a
+          - pr-evaluate-readiness-fixture
+          - -r
+          - 'pr_fixture={"prMeta":{"number":8,"state":"OPEN","isDraft":false,"reviewDecision":"APPROVED","headRefOid":"abc1234","baseRefName":"main","statusCheckRollup":{"state":"SUCCESS","checks":[]},"comments":{"totalCount":0}},"checkRunsResult":{"total_count":1,"check_runs":[{"id":1,"name":"ci","status":"completed","conclusion":"success","html_url":"https://github.com/acme/demo/runs/1"}]},"threads":[],"reviews":[{"id":"PRR_1","author":{"login":"copilot-pull-request-reviewer"},"state":"COMMENTED","submittedAt":"2026-01-01T00:00:00Z","commit":{"oid":"abc1234"},"body":"## Pull request overview\n\n<details><summary>Suppressed comments (1)</summary>\n\nhandler.go:42: missing nil check before dereference.\n</details>"}]}'
+          - -o
+          - json
+        exitCode: 0
+        assertions:
+          - expression: '__output.actions["pr-evaluate-readiness-fixture"].results.copilot.coversHead == true'
+            message: Copilot review on headRefOid should report coversHead == true
+          - expression: '__output.actions["pr-evaluate-readiness-fixture"].results.threads.unresolvedCount == 0'
+            message: Fixture should have zero inline review threads
+          - expression: '__output.actions["pr-evaluate-readiness-fixture"].results.copilot.openBodyIssuesCount == 1'
+            message: Collapsed Suppressed comments (1) block must count as an open body finding
+          - expression: '__output.actions["pr-evaluate-readiness-fixture"].results.copilot.cleanOnHead == false'
+            message: Untriaged collapsed body finding must block cleanOnHead
+          - expression: '__output.actions["pr-evaluate-readiness-fixture"].results.readyToMerge == false'
+            message: Untriaged collapsed body finding must block readyToMerge
+
+      pr-readiness-status-context-and-truncation:
+        extends: [_starter-files]
+        description: Count external StatusContext commit statuses and fail closed when check runs or PR comments are truncated
+        command: [run, solution]
+        args:
+          - -a
+          - pr-evaluate-readiness-fixture
+          - -r
+          - 'pr_fixture={"prMeta":{"number":9,"state":"OPEN","isDraft":false,"reviewDecision":"APPROVED","headRefOid":"def5678","baseRefName":"main","statusCheckRollup":{"state":"FAILURE","checks":[{"__typename":"StatusContext","context":"external/cla","state":"FAILURE","targetUrl":"https://ci.example.com/cla"}]},"comments":{"totalCount":125}},"checkRunsResult":{"total_count":45,"check_runs":[{"id":10,"name":"unit-tests","status":"completed","conclusion":"success","html_url":"https://github.com/acme/demo/runs/10"}]}}'
+          - -o
+          - json
+        exitCode: 0
+        assertions:
+          - expression: '__output.actions["pr-evaluate-readiness-fixture"].results.ci.total == 2 && __output.actions["pr-evaluate-readiness-fixture"].results.ci.passing == 1 && __output.actions["pr-evaluate-readiness-fixture"].results.ci.failing == 1'
+            message: CI rollup must include both CheckRun and StatusContext entries
+          - expression: '__output.actions["pr-evaluate-readiness-fixture"].results.ci.truncated == true'
+            message: Truncated check_runs response must set ci.truncated == true
+          - expression: '__output.actions["pr-evaluate-readiness-fixture"].results.ci.allPassing == false'
+            message: Failing StatusContext and truncated checks must set ci.allPassing == false
+          - expression: '__output.actions["pr-evaluate-readiness-fixture"].results.commentsTruncated == true'
+            message: Truncated PR comments must set commentsTruncated == true
+          - expression: '__output.actions["pr-evaluate-readiness-fixture"].results.readyToMerge == false'
+            message: Truncation or failing StatusContext must block readyToMerge
+
+      pr-readiness-blocks-review-required:
+        extends: [_starter-files]
+        description: Block readyToMerge when GitHub reviewDecision is REVIEW_REQUIRED despite green CI and clean Copilot review
+        command: [run, solution]
+        args:
+          - -a
+          - pr-evaluate-readiness-fixture
+          - -r
+          - 'pr_fixture={"prMeta":{"number":10,"state":"OPEN","isDraft":false,"reviewDecision":"REVIEW_REQUIRED","headRefOid":"fed9876","baseRefName":"main","statusCheckRollup":{"state":"SUCCESS","checks":[{"__typename":"StatusContext","context":"external/cla","state":"SUCCESS","targetUrl":"https://ci.example.com/cla"}]},"comments":{"totalCount":0}},"checkRunsResult":{"total_count":1,"check_runs":[{"id":11,"name":"ci","status":"completed","conclusion":"success","html_url":"https://github.com/acme/demo/runs/11"}]},"reviews":[{"id":"PRR_2","author":{"login":"copilot-pull-request-reviewer"},"state":"COMMENTED","submittedAt":"2026-01-01T00:00:00Z","commit":{"oid":"fed9876"},"body":"Copilot reviewed 3 out of 3 changed files in this pull request and generated no comments.\n\n<details>\n<summary><strong>What changed in this PR</strong></summary>\n<table></table>\n</details>"}]}'
+          - -o
+          - json
+        exitCode: 0
+        assertions:
+          - expression: '__output.actions["pr-evaluate-readiness-fixture"].results.ci.allPassing == true'
+            message: Passing CheckRun and StatusContext should report ci.allPassing == true
+          - expression: '__output.actions["pr-evaluate-readiness-fixture"].results.copilot.openBodyIssuesCount == 0 && __output.actions["pr-evaluate-readiness-fixture"].results.copilot.cleanOnHead == true'
+            message: Clean Copilot review with What changed summary table should report cleanOnHead == true
+          - expression: '__output.actions["pr-evaluate-readiness-fixture"].results.readyToMerge == false'
+            message: REVIEW_REQUIRED must prevent readyToMerge from becoming true
+
+      pr-readiness-clean-approved:
+        extends: [_starter-files]
+        description: Report readyToMerge true when APPROVED, CI and StatusContext pass, Copilot covers HEAD cleanly, and merge-check is clean
+        command: [run, solution]
+        args:
+          - -a
+          - pr-evaluate-readiness-fixture
+          - -r
+          - 'pr_fixture={"prMeta":{"number":11,"state":"OPEN","isDraft":false,"reviewDecision":"APPROVED","headRefOid":"1112223","baseRefName":"main","statusCheckRollup":{"state":"SUCCESS","checks":[{"__typename":"StatusContext","context":"external/cla","state":"SUCCESS","targetUrl":"https://ci.example.com/cla"}]},"comments":{"totalCount":0}},"checkRunsResult":{"total_count":1,"check_runs":[{"id":12,"name":"ci","status":"completed","conclusion":"success","html_url":"https://github.com/acme/demo/runs/12"}]},"reviews":[{"id":"PRR_3","author":{"login":"copilot-pull-request-reviewer"},"state":"COMMENTED","submittedAt":"2026-01-01T00:00:00Z","commit":{"oid":"1112223"},"body":"Copilot reviewed 2 out of 2 changed files in this pull request and generated no comments."}],"mergeCheck":{"clean":true,"conflictedFiles":[]}}'
+          - -o
+          - json
+        exitCode: 0
+        assertions:
+          - expression: '__output.actions["pr-evaluate-readiness-fixture"].results.readyToMerge == true'
+            message: Approved PR with green CheckRun and StatusContext, clean Copilot HEAD coverage, and clean merge-check should report readyToMerge == true

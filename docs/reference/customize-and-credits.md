@@ -101,8 +101,12 @@ Common user-setup and `-a install-go` overrides (`key=value` or `-r key=value`):
 - **`overwrite`** (`false` default, or `true` to refresh bundled skills, agents,
   commands, and OpenCode profile with `.bak` backups while preserving unrelated
   `mcp_config.json` servers).
-- **`install_gh`** (`true` default), **`gh_version`** (`"2.106.0"`), and
-  **`user_bin_dir`** (`~/.local/bin`) for non-root CLI shims.
+- **`install_gh`** (`false` default; pass `install_gh=true` to install the
+  optional `gh` CLI), **`gh_version`** (`"2.106.0"`), and **`user_bin_dir`**
+  (`~/.local/bin`) for non-root CLI shims.
+- **`pr`** (`0` default) with optional **`owner`** and **`repo`** overrides when
+  running `-a pr-snapshot` or `-a pr-readiness` (auto-detects `origin` remote
+  from `repo_dir` / `__cwd` when `pr > 0`).
 - **`go_version`** (`"1.26.11"`) and **`go_install_dir`** (`~/.local/go`) when
   running `-a install-go`.
 - **Custom task discovery & plugin cache:** in `~/.config/scafctl/config.yaml`,

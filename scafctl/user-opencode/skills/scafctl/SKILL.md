@@ -1,9 +1,9 @@
 ---
 name: scafctl
-description: "Use when authoring, editing, testing, packaging, or running scafctl Solution and actions.yaml files."
+description: "Use when authoring, editing, testing, packaging, or running scafctl Solution and actions.yaml files, or executing native git and github provider workflows via MCP."
 ---
 
-# `scafctl` Solution & Action Authoring
+# `scafctl` Solution, Action & Provider Workflows
 
 Consult `scafctl mcp serve` tools (registered across harnesses with `scafctl mcp init`) rather than guessing schema fields, provider inputs, or CEL functions from memory.
 
@@ -15,14 +15,18 @@ Consult `scafctl mcp serve` tools (registered across harnesses with `scafctl mcp
 2. **Published catalog solution (`solution.yaml` + `solution.lock`):**
    - Packaged via `scafctl package solution` and published to an OCI catalog with `scafctl catalog push <name@version> -c <catalog>` (following the `sln-<name>` repo convention).
    - Commit `solution.lock` alongside `solution.yaml` so `bundle.plugins` digests stay pinned across Linux, macOS, and Windows (`scafctl vendor update` refreshes locked plugin versions).
-   - **Design a real default workflow (`explicit: false`):** `scafctl run solution <name>` (or `-s <name>`) executes all non-explicit actions out of the box with zero flags.
-   - **Mark secondary/admin actions `explicit: true`:** opt-in actions (such as `init-repo`, `go-ci`, `bake-ci-image`, `configure-github`, or `docs-serve`) set `explicit: true` so callers invoke them selectively via `scafctl run solution <name> -a <action> key=value`.
+   - **Design a real default workflow (`explicit: false`):** `scafctl run solution <name>` (or `-s <name>`) executes all non-explicit actions out of the box with zero flags. Gate any optional inspection resolvers with `when:` so non-PR or non-admin actions never trigger unintended network or git queries.
+   - **Mark secondary/admin actions `explicit: true`:** opt-in actions (such as `init-repo`, `go-ci`, `bake-ci-image`, `configure-github`, `pr-snapshot`, `pr-readiness`, or `docs-serve`) set `explicit: true` so callers invoke them selectively via `scafctl run solution <name> -a <action> key=value`.
    - **Keep bundled files under the solution directory:** static bundle discovery rejects `../` parent-directory paths (`path escapes bundle root`). Declare non-obvious globs under `bundle.include`.
+
+## Native `git` & `github` Provider Execution (No Raw `gh api` Plumbing)
+
+Authenticate once with `scafctl auth login github --scope repo --scope read:org` (inspect status via `scafctl auth status` or MCP `auth_status`). Prefer `scafctl` MCP `run_provider` (`provider: "github"` and `provider: "git"`, using `dry_run: true` to preview mutations and `expression` to filter large payloads) plus `scafctl run solution agentic-code -a pr-snapshot pr=<N>` / `-a pr-readiness pr=<N>` over raw `gh api` shell pipelines (`gh` remains an optional fallback via `install_gh=true`).
 
 ## Authoring & Verification Loop
 
 1. **Schema, providers & context first:**
-   - Call `explain_kind`, `get_provider_schema`, and `list_context_variables` (`_`, `__self`, `__cwd`, `__actions`, `__execution`) before writing resolvers or actions. Use `secrets_list` to inspect stored secret names for `{scrt: <name>}` ValueRefs without exposing plaintext values.
+   - Call `explain_kind`, `get_provider_schema` (or CLI `scafctl get provider <name> -o json`), and `list_context_variables` (`_`, `__self`, `__cwd`, `__actions`, `__execution`) before writing resolvers or actions. Use `secrets_list` to inspect stored secret names for `{scrt: <name>}` ValueRefs without exposing plaintext values.
    - Set literal parameter defaults directly on `provider: parameter` via `inputs.default` (`prefer-parameter-default`); reserve multi-step `resolve.with` chains for dynamic fallbacks such as `(__cwd != "" ? __cwd : ".")`.
    - Prefer declarative `file` operations (`write`, `write-tree`, and `merge` with `json`, `yaml`, or `lines` formats) and `go-template` over ad-hoc shell scripts.
 2. **Cross-platform `exec` actions (`mvdan/sh`) & plugins:**

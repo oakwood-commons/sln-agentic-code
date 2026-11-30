@@ -1,6 +1,6 @@
 ---
 name: last-look
-description: "Friendly human merge-decision walkthrough for ready PRs: verifies live CI, review coverage, commit history, and 3-way base-branch mergeability under the hood, then presents strictly one PR per turn as a ~15-second plain-English card before waiting for the human's call."
+description: "Friendly human merge-decision walkthrough for ready PRs: verifies live CI, review coverage, commit history, and 3-way base-branch mergeability via scafctl pr-readiness and git/github providers under the hood, then presents strictly one PR per turn as a ~15-second plain-English card before waiting for the human's call."
 ---
 
 # Last Look: One-at-a-Time Human Merge Walkthrough
@@ -23,32 +23,45 @@ local review converges.
   everyday words. Keep commit SHAs, internal struct/function/symbol names,
   protocol/RFC numbers, HTTP status codes, and individual CI job names out of
   the card unless one of them is broken and needs human action.
-- **Never merge.** `gh pr merge` is forbidden; the human clicks Merge in the
-  GitHub UI.
+- **Never merge.** Calling `merge_pull_request` or `gh pr merge` is forbidden;
+  the human clicks Merge in the GitHub UI.
 
 ## Step 1: Verify Live Ground Truth Silently
 
-Run all engineering checks under the hood before writing the card; only surface
-specific plumbing in the card when a check fails or needs human eyes:
+Authenticate once with `scafctl auth login github --scope repo --scope read:org`
+if needed, and run all engineering checks under the hood before writing the card
+*(optional fallback: `gh pr view` / `gh pr checks` + `git merge-tree` if
+`scafctl` catalog/MCP tools are unavailable)*; only surface specific plumbing in
+the card when a check fails or needs human eyes:
 
-1. **PR & review state**: Fetch live CI checks, unresolved GraphQL thread count,
-   review coverage on `headRefOid` (including collapsed `<details>` review
-   bodies), `PR_TITLE` / `PR_BODY`, `baseRefName`, and `headRefName` (`gh pr
-   view`, `gh pr checks`, and `gh api graphql`), then fetch both refs (`git
-   fetch origin <base> <headRefName>`) and set `<pr_head>` to
-   `origin/<headRefName>` (or `<headRefOid>` for fork PRs via `git fetch origin
-   pull/<num>/head`) so commands work whether run inside a feature branch or
-   from a `main` Coordinator checkout. Confirm `PR_TITLE` and `PR_BODY` still
-   match `HEAD` for squash-merge repositories.
-2. **Code vs. test size & review history**: Run `git log --stat --oneline
-   origin/<base>..<pr_head>` and `git diff --numstat origin/<base>...<pr_head>`.
-   Separate real **production LOC** from **test/doc LOC**, and compare Commit 1
-   to `HEAD` to see whether review rounds fixed real bugs, added removable
-   over-engineered clutter, or declined any reviewer threads.
-3. **Fresh base-branch conflict check**: Run a read-only 3-way merge check
-   (`git merge-tree --write-tree <pr_head> origin/<base>`) to catch physical
-   conflicts and semantic collisions with recent `<base>` commits before the
-   human clicks Merge. Note any file overlap with sibling open PRs in the queue.
+1. **Run `pr-readiness` (refreshes refs & inspects all PR surfaces)**: Run:
+   ~~~bash
+   scafctl run solution agentic-code -a pr-readiness pr=<num> -o json
+   ~~~
+   `pr-readiness` fetches the target repository's `<baseRefName>` and
+   `pull/<num>/head` into `refs/scafctl-pr/<num>/*` without touching the working
+   tree, queries all four GitHub PR feedback surfaces (including `StatusContext`
+   statuses and paginated checks/comments), and runs a 3-way local `git`
+   `merge-check`. Confirm `ci.allPassing == true`, `threads.unresolvedCount == 0`,
+   `copilot.cleanOnHead == true` (including collapsed `<details>` review
+   bodies), and `mergeClean == true` (note `readyToMerge` also requires
+   `reviewDecision == "" || reviewDecision == "APPROVED"`, so `REVIEW_REQUIRED`
+   is expected when you are the human approver about to review). Set `<pr_head>`
+   to `<headRefOid>` and `<pr_base>` to `refs/scafctl-pr/<num>/base` so
+   subsequent checks work identically from a feature worktree, fork, or `main`
+   Coordinator checkout, and verify `title` / `body` (`get_pull_request` via
+   `run_provider` `provider: "github"`) still match `HEAD` for squash-merge
+   repositories.
+2. **Code vs. test size & review history**: Inspect per-file stats via `scafctl`
+   MCP `run_provider` (`provider: "git"`, `inputs: { operation: "diff", path: ".", base: "<pr_base>", head: "<pr_head>" }`)
+   and `git log --stat --oneline <pr_base>..<pr_head>`. Separate real
+   **production LOC** from **test/doc LOC**, and compare Commit 1 to `HEAD` to
+   see whether review rounds fixed real bugs, added removable over-engineered
+   clutter, or declined any reviewer threads.
+3. **Fresh base-branch & queue overlap check**: Verify `mergeClean == true` and
+   `conflictedFiles` is empty from `pr-readiness` (or `run_provider`
+   `provider: "git"`, `inputs: { operation: "merge-check", path: ".", base: "<pr_base>", head: "<pr_head>" }`),
+   and note any file overlap with sibling open PRs in the queue.
 
 Completion criterion: every status, size, and conflict claim in the card is
 backed by live command output on current `HEAD`.
@@ -89,11 +102,11 @@ Stop calling tools and end the turn.
 
 When the human reports `"merged"`:
 
-1. Confirm `state == MERGED` on GitHub (`gh pr view <num> --json state`).
+1. Confirm `state == "MERGED"` on GitHub via `scafctl` MCP `run_provider`
+   (`provider: "github"`, `inputs: { operation: "get_pull_request", owner: "<owner>", repo: "<repo>", number: <num> }`).
 2. If a local or Herdr linked worktree exists for the merged branch, verify it
    has no uncommitted changes, close/remove it cleanly, and fast-forward the
    local `<base>` checkout (`git fetch origin <base> && git merge --ff-only
    origin/<base>`).
-3. Re-run Step 1 (especially `git merge-tree --write-tree <next_pr_head>
-   origin/<base>`) on the **next** PR against the newly updated `<base>`, then
-   present the next card.
+3. Re-run Step 1 (`git fetch` + `-a pr-readiness pr=<next_num>`) on the **next**
+   PR against the newly updated `<base>`, then present the next card.

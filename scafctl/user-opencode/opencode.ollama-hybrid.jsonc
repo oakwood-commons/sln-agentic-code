@@ -57,7 +57,11 @@
     { "action": "shell", "resource": "gh issue create*", "effect": "ask" },
     { "action": "shell", "resource": "gh pr create*", "effect": "ask" },
     { "action": "shell", "resource": "gh pr merge*", "effect": "deny" },
+    { "action": "shell", "resource": "*merge_pull_request*", "effect": "deny" },
     { "action": "shell", "resource": "gh release*", "effect": "ask" },
+    { "action": "scafctl_run_provider", "resource": "*", "effect": "ask" },
+    { "action": "scafctl_run_provider", "resource": "*merge_pull_request*", "effect": "deny" },
+    { "action": "scafctl_run_solution", "resource": "*configure-github*", "effect": "ask" },
     { "action": "external_directory", "resource": "*", "effect": "ask" },
     { "action": "external_directory", "resource": "/tmp/*", "effect": "allow" }
   ],
