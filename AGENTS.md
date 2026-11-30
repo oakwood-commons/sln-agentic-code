@@ -42,7 +42,7 @@ Root [`actions.yaml`](actions.yaml) is auto-discovered by `scafctl` (inspect
 available parameters and actions anytime with `scafctl get solution . --usage`):
 
 ~~~shell
-# Install or verify required tools (hugo, gh, go, golangci-lint, gosec) across Linux/macOS/Windows
+# Install or verify required tools (hugo, go, golangci-lint, gosec; pass -r install_gh=true for optional gh) across Linux/macOS/Windows
 scafctl run action install-tools
 
 # Run full repository verification (Go CI on examples/go-app + scafctl validate/tests + Hugo build)

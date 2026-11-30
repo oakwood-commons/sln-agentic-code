@@ -34,8 +34,8 @@ Real repositories can have hundreds or thousands of open tickets. Never pull an
 unbounded backlog and pick tickets at random:
 
 - **Load the matching tracker skill:**
-  - **GitHub Issues:** load `github-issues` (`gh issue list` filtered by label,
-    milestone, or search query).
+  - **GitHub Issues:** load `github-issues` (`scafctl` `github` `list_issues`
+    filtered by `labels`, `milestone`, or `assignee`, or `gh issue list` fallback).
   - **Jira Tickets:** when the user says *"look at my Jira tickets to make a
     Herdr plan"*, load `jira-issues` and query open sprint or project tickets
     via JQL (`PROJ-101`, `PROJ-102`).
@@ -146,18 +146,15 @@ Before notifying the human that a PR is **Merge-Ready**, independently verify:
    churn added multi-hundred-line bloat or violated thin-CLI / single-source-of-truth
    boundaries, issue a `herdr agent prompt <worker>` + `herdr agent send-keys
    <worker> alt+m` trim directive before presenting the PR.
-2. **CI checks on current `headRefOid`:** All required checks finished green
-   (`gh pr view <PR> --json headRefOid,reviewDecision,statusCheckRollup`).
-3. **All inline threads resolved:** Query GraphQL `reviewThreads` (paginating
-   if needed) and confirm `0` unresolved threads.
-4. **Copilot review drained & covering `HEAD`:**
-   - No pending Copilot request in `reviewRequests`, and the latest Copilot
-     event in `repos/<owner>/<repo>/issues/<PR>/timeline --paginate` is
-     `reviewed` (not an in-flight `review_requested` or `copilot_work_started`).
-   - Latest valid (non-quota-error) `copilot-pull-request-reviewer` review
-     covers `headRefOid` (or covers the prior round with only a locally
-     reviewed surgical or rebase delta per `pr-autopilot`), with `0` unaddressed
-     `<details>` review-body findings.
+2. **Live PR readiness (`pr-readiness`):** Run `scafctl run solution agentic-code
+   -a pr-readiness pr=<PR> -o json` (or `gh pr` fallback) and verify:
+   - `ci.allPassing == true` on current `headRefOid`.
+   - `threads.unresolvedCount == 0` across paginated GraphQL `reviewThreads`.
+   - `copilot.inFlight == false` (latest timeline event is `reviewed`, not an
+     in-flight `review_requested` or `copilot_work_started`), `mergeClean ==
+     true`, and `copilot.cleanOnHead == true` (or covers the prior round with
+     only a locally reviewed surgical or rebase delta per `pr-autopilot`) with
+     `0` unaddressed `<details>` review-body findings.
 
 Always include **full clickable URLs** (`https://github.com/<owner>/<repo>/pull/<N>`)
 when reporting **Merge-Ready (`DONE`)**, **Blocked / Design Question**, or

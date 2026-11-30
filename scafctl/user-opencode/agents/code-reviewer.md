@@ -24,7 +24,28 @@ permissions:
     resource: "gh pr merge*"
     effect: deny
   - action: shell
+    resource: "*merge_pull_request*"
+    effect: deny
+  - action: shell
     resource: "gh release*"
+    effect: deny
+  - action: scafctl_run_provider
+    resource: "*merge_pull_request*"
+    effect: deny
+  - action: scafctl_run_provider
+    resource: "*create_*"
+    effect: deny
+  - action: scafctl_run_provider
+    resource: "*update_*"
+    effect: deny
+  - action: scafctl_run_provider
+    resource: "*delete_*"
+    effect: deny
+  - action: scafctl_run_provider
+    resource: "*reply_to_review_thread*"
+    effect: deny
+  - action: scafctl_run_provider
+    resource: "*resolve_review_thread*"
     effect: deny
 ---
 

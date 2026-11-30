@@ -170,3 +170,18 @@ scafctl run solution agentic-code -a configure-github `
 | **`all-branches-signed-commits`** | Requires cryptographic commit signatures (`git commit -s -S`) across all branches. Pass `require_signed_commits=false` if your team has not set up SSH/GPG signing yet. |
 | **`default-branch` PR protection** | Requires pull requests, **`required_review_thread_resolution: true`** (every review comment must be replied to and resolved before merge), and stale-review dismissal (with `OrganizationAdmin` bypass enabled by default when `required_approvals > 0`, configurable via `org_admin_bypass=true\|false`). |
 | **Security & optional GitHub Pages** | Enables Dependabot vulnerability alerts, and sets GitHub Pages to GitHub Actions `workflow` mode when `enable_pages=true` is passed. |
+
+### Inspect Open Pull Requests Natively (`pr-snapshot` & `pr-readiness`)
+
+With `scafctl auth login github` configured, `agentic-code` also provides two
+read-only PR actions powered by `provider: git` and `provider: github`
+(auto-detecting `owner` and `repo` from the local `origin` remote in `__cwd`
+when omitted):
+
+~~~shell
+# Fetch CI check/status rollup, Copilot HEAD review coverage, unresolved threads, review bodies & comments
+scafctl run solution agentic-code -a pr-snapshot pr=42 -o json
+
+# Refresh target base/head refs and combine pr-snapshot with a read-only 3-way git merge-check
+scafctl run solution agentic-code -a pr-readiness pr=42 -o json
+~~~

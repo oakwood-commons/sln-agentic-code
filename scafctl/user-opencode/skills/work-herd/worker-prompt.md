@@ -13,7 +13,7 @@ inside this dedicated git worktree on branch __BRANCH__.
 Do NOT switch branches or work on any other ticket. Your Herdr agent name is __AGENTNAME__.
 
 STEP 1: Understand & Validate
-- Read the ticket (`github-issues` via `gh issue view`, `jira-issues` via Jira MCP, or `local-issues` in `temp/issues/`; if a local `temp/issues/` file is missing in this worktree, stop and ask the coordinator rather than guessing) and read `AGENTS.md` + `REVIEW.md`.
+- Read the ticket (`github-issues` via `scafctl` `github` provider or `gh issue view` fallback, `jira-issues` via Jira MCP, or `local-issues` in `temp/issues/`; if a local `temp/issues/` file is missing in this worktree, stop and ask the coordinator rather than guessing) and read `AGENTS.md` + `REVIEW.md`.
 - Load the `planner` and `git-github-workflow` skills: verify the ticket against live `file:line` code and break the work into small testable steps. If a genuine product ambiguity blocks implementation, stop and ask the coordinator rather than guessing.
 
 STEP 2: Implement & Verify Locally
