@@ -46,9 +46,9 @@ configuration.
 >   [GitHub Releases](https://github.com/oakwood-commons/scafctl/releases)).
 > - **[OpenCode](https://opencode.ai)** *(Linux, macOS, Windows):* install from
 >   [opencode.ai](https://opencode.ai) and run `opencode auth` once to connect
->   your cloud model provider *(or use Antigravity `agy` with `-r harness=agy`)*.
+>   your cloud model provider *(or use Antigravity `agy` with `harness=agy`)*.
 > - **Go 1.26+:** if Go 1.26+ is already installed, you are set. If Go is
->   missing or older, Step 1 includes a one-line `scafctl` action (`--action
+>   missing or older, Step 1 includes a one-line `scafctl` action (`-a
 >   install-go`) that installs Go 1.26+ for Linux, macOS, or Windows without
 >   `sudo` or admin rights.
 
@@ -68,11 +68,11 @@ configuration.
     scafctl run solution agentic-code
 
     # Using Antigravity (agy) instead of (or alongside) OpenCode?
-    # Pass -r harness=agy (or -r harness=both) to generate ~/.gemini/config skills, agents, rules & MCP:
-    # scafctl run solution agentic-code -r harness=agy
+    # Pass positional harness=agy (or harness=both) to generate ~/.gemini/config skills, agents, rules & MCP:
+    # scafctl run solution agentic-code harness=agy
 
     # Ensure Go 1.26+ is installed (no-op if already 1.26+; otherwise installs into ~/.local/go)
-    scafctl run solution agentic-code --action install-go
+    scafctl run solution agentic-code -a install-go
     ~~~
 
     > [!TIP]
@@ -82,19 +82,21 @@ configuration.
     >   100% of your `"model"`, `"providers"`, `"agents"`, `"plugins"`, and
     >   custom skills untouched, and merges in only the missing `"instructions"`,
     >   `scafctl` MCP server, and safety permissions (`gh pr merge`: `deny`) with
-    >   a `.bak` backup. With `-r harness=agy` (or `both`), it converts role
-    >   agents and standalone commands into the extra `SKILL.md` playbooks `agy`
-    >   needs and non-destructively merges `scafctl` into
-    >   `~/.gemini/config/mcp_config.json`.
+    >   a `.bak` backup. With `harness=agy` (or `both`), it converts role agents
+    >   and standalone commands into the extra `SKILL.md` playbooks `agy` needs
+    >   and non-destructively merges `scafctl` into
+    >   `~/.gemini/config/mcp_config.json`. (Using VS Code, Claude Code, or
+    >   Cursor? Run `scafctl mcp init` to register the MCP server and authoring
+    >   skill directly.)
     > - **Want 100% isolation or a later refresh?** Install into a temporary
-    >   folder (`scafctl run solution agentic-code -r config_dir=./temp/opencode-config`,
-    >   or `-r agy_config_dir=./temp/agy-config` for `agy`) and launch OpenCode
+    >   folder (`scafctl run solution agentic-code config_dir=./temp/opencode-config`,
+    >   or `agy_config_dir=./temp/agy-config` for `agy`) and launch OpenCode
     >   with `OPENCODE_CONFIG_DIR=$PWD/temp/opencode-config opencode`
     >   (`$env:OPENCODE_CONFIG_DIR="$PWD\temp\opencode-config"; opencode` in
     >   PowerShell). OpenCode still reuses your existing `opencode auth` logins
     >   while leaving `~/.config/opencode` untouched. To refresh bundled skills
-    >   after a future release, pass `-r overwrite=true` (`.bak` backups are
-    >   saved automatically).
+    >   after a future release, pass `overwrite=true` (`.bak` backups are saved
+    >   automatically).
 
     **What you should see:** `agentic-code` adds the starter skills (`planner`,
     `create-issue`, `github-issues`, `jira-issues`, `local-issues`,
@@ -107,7 +109,9 @@ configuration.
 2. **Clone this repository to get the `shorty` practice app & local tools**
 
     Now clone `sln-agentic-code` so you have the `shorty` starter Go app on your
-    machine. `scafctl` reads [`actions.yaml`](https://github.com/oakwood-commons/sln-agentic-code/blob/main/actions.yaml),
+    machine. `scafctl` auto-discovers
+    [`actions.yaml`](https://github.com/oakwood-commons/sln-agentic-code/blob/main/actions.yaml)
+    (inspect available tasks anytime with `scafctl get solution . --usage`),
     detects whether you are on Linux, macOS, or Windows, and verifies or
     downloads the pinned repo tools (`go` 1.26+, `hugo`, `gh`, `golangci-lint`,
     and `gosec`) into `.tool/` with no `sudo` or admin rights required:
@@ -116,6 +120,7 @@ configuration.
     git clone https://github.com/oakwood-commons/sln-agentic-code.git
     cd sln-agentic-code
 
+    scafctl get solution . --usage
     scafctl run action install-tools
     ~~~
 

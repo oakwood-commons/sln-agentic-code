@@ -4,21 +4,27 @@
 #   1. Default workflow: initialize user-level OpenCode and/or Antigravity (agy) setup:
 #      scafctl run solution agentic-code --dry-run
 #      scafctl run solution agentic-code
-#      scafctl run solution agentic-code -r harness=agy
-#      scafctl run solution agentic-code -r harness=both
-#      scafctl run solution agentic-code -r profile=ollama-hybrid -r overwrite=true
+#      scafctl run solution agentic-code harness=agy
+#      scafctl run solution agentic-code harness=both
+#      scafctl run solution agentic-code profile=ollama-hybrid overwrite=true
 #
 #   2. Opt-in action: verify Go 1.26+ or install it into ~/.local/go across Linux, macOS, and Windows (no sudo/admin):
-#      scafctl run solution agentic-code --action install-go
+#      scafctl run solution agentic-code -a install-go
 #
-#   3. Opt-in action: scaffold repo-level AI contracts & Go CI (AGENTS.md, REVIEW.md, .github/copilot-instructions.md):
-#      scafctl run solution agentic-code --action init-repo -r repo_dir=/path/to/repo -r project_name=my-service -r module_name=github.com/my-org/my-service
+#   3. Opt-in action: scaffold repo-level AI contracts & CI pipelines (AGENTS.md, REVIEW.md, actions.yaml, GitHub Actions, Tekton):
+#      scafctl run solution agentic-code -a init-repo repo_dir=/path/to/repo project_name=my-service module_name=github.com/my-org/my-service
 #
-#   4. Opt-in action: configure GitHub repository settings & rulesets (squash-only PR_TITLE/PR_BODY, signed commits, Copilot review_on_push:false):
-#      scafctl run solution agentic-code --action configure-github -r owner=my-org -r repo=my-service
+#   4. Opt-in action: run portable Go CI directly from the catalog bundle against any Go repository:
+#      scafctl run solution agentic-code -a go-ci repo_dir=/path/to/repo
 #
-#   5. Opt-in action: inspect the structured file tree bundled in agentic-code:
-#      scafctl run solution agentic-code --action list-files -o tree
+#   5. Opt-in action: daemonlessly bake a Linux CI container image with checksum-verified scafctl & pre-warmed plugins:
+#      scafctl run solution agentic-code -a bake-ci-image ci_target_image=ghcr.io/my-org/go-ci:latest
+#
+#   6. Opt-in action: configure GitHub repository settings & rulesets (squash-only PR_TITLE/PR_BODY, signed commits, Copilot review_on_push:false):
+#      scafctl run solution agentic-code -a configure-github owner=my-org repo=my-service
+#
+#   7. Opt-in action: inspect the structured file tree bundled in agentic-code:
+#      scafctl run solution agentic-code -a list-files -o tree
 #
 # (When running from a local repository clone before catalog publish, replace "agentic-code" with "-f ./scafctl/solution.yaml".)
 
@@ -37,13 +43,16 @@ metadata:
     - github
     - copilot
     - go
+    - oci
   description: |
     Initializes a developer's personal AI coding environment for OpenCode
-    (~/.config/opencode), Antigravity (~/.gemini/config via -r harness=agy), or
-    both (-r harness=both) from one single source of truth, with opt-in actions
-    to verify/install Go 1.26+, scaffold repository-level AI contracts
-    (AGENTS.md, REVIEW.md, Copilot instructions, and portable Go CI), and
-    configure GitHub repository settings and rulesets idempotently.
+    (~/.config/opencode), Antigravity (~/.gemini/config via harness=agy), or
+    both (harness=both) from one single source of truth, with opt-in actions
+    to verify/install Go 1.26+, scaffold repository-level AI contracts and CI
+    pipelines (AGENTS.md, REVIEW.md, Copilot instructions, actions.yaml, GitHub
+    Actions, and Tekton), run portable Go CI directly from the bundle, bake
+    daemonless OCI CI container images with pre-warmed plugins, and configure
+    GitHub repository settings and rulesets idempotently.
 
 bundle:
   include:
@@ -60,10 +69,16 @@ bundle:
     - name: exec
       kind: provider
       version: latest
+    - name: git
+      kind: provider
+      version: latest
     - name: github
       kind: provider
       version: latest
     - name: metadata
+      kind: provider
+      version: latest
+    - name: oci
       kind: provider
       version: latest
 
@@ -120,9 +135,7 @@ spec:
           - provider: parameter
             inputs:
               key: harness
-          - provider: static
-            inputs:
-              value: "opencode"
+              default: "opencode"
       validate:
         with:
           - provider: validation
@@ -182,9 +195,7 @@ spec:
           - provider: parameter
             inputs:
               key: install_gh
-          - provider: static
-            inputs:
-              value: true
+              default: true
 
     gh_version:
       description: Pinned GitHub CLI version installed when gh is missing
@@ -194,24 +205,20 @@ spec:
           - provider: parameter
             inputs:
               key: gh_version
-          - provider: static
-            inputs:
-              value: "2.106.0"
+              default: "2.106.0"
 
     go_version:
-      description: Pinned Go toolchain version installed by --action install-go when Go 1.26+ is missing
+      description: Pinned Go toolchain version installed by -a install-go or go-ci when Go 1.26+ is missing
       type: string
       resolve:
         with:
           - provider: parameter
             inputs:
               key: go_version
-          - provider: static
-            inputs:
-              value: "1.26.11"
+              default: "1.26.11"
 
     go_install_dir:
-      description: User-writable Go SDK directory used by --action install-go without sudo or admin rights
+      description: User-writable Go SDK directory used by -a install-go without sudo or admin rights
       type: string
       resolve:
         with:
@@ -242,9 +249,7 @@ spec:
           - provider: parameter
             inputs:
               key: profile
-          - provider: static
-            inputs:
-              value: "cloud"
+              default: "cloud"
       validate:
         with:
           - provider: validation
@@ -260,9 +265,7 @@ spec:
           - provider: parameter
             inputs:
               key: overwrite
-          - provider: static
-            inputs:
-              value: false
+              default: false
 
     existing_opencode_json:
       description: Check whether opencode.json already exists in config_dir
@@ -319,16 +322,21 @@ spec:
               expression: '(!_.existing_opencode_jsonc.exists && _.existing_opencode_json.exists) ? "opencode.json" : "opencode.jsonc"'
 
     repo_dir:
-      description: Target repository directory for init-repo
+      description: Target repository directory for init-repo, go-ci, and bake-ci-image
       type: string
       resolve:
         with:
           - provider: parameter
             inputs:
               key: repo_dir
-          - provider: static
+          - provider: cel
             inputs:
-              value: "."
+              expression: '(__cwd != "" ? __cwd : ".")'
+      transform:
+        with:
+          - provider: cel
+            inputs:
+              expression: '(regex.match("^(/|[A-Za-z]:[/\\\\]|\\\\\\\\)", __self) || __cwd == "") ? __self : filepath.join(__cwd, __self)'
 
     project_name:
       description: Short project or repository name rendered into repo contract templates
@@ -338,9 +346,7 @@ spec:
           - provider: parameter
             inputs:
               key: project_name
-          - provider: static
-            inputs:
-              value: "my-go-service"
+              default: "my-go-service"
 
     module_name:
       description: Go module path rendered into AGENTS.md
@@ -355,16 +361,14 @@ spec:
               expression: '"github.com/example/" + _.project_name'
 
     min_coverage:
-      description: Minimum statement coverage percentage rendered into repo contracts
+      description: Minimum statement coverage percentage rendered into repo contracts and Go CI
       type: int
       resolve:
         with:
           - provider: parameter
             inputs:
               key: min_coverage
-          - provider: static
-            inputs:
-              value: 70
+              default: 70
       validate:
         with:
           - provider: validation
@@ -373,16 +377,14 @@ spec:
             message: "min_coverage must be between 0 and 100"
 
     include_go_ci:
-      description: Copy portable ci/go-ci/actions.yaml into the target repository during init-repo
+      description: Copy portable ci/go-ci/actions.yaml and CI wrappers into the target repository during init-repo
       type: bool
       resolve:
         with:
           - provider: parameter
             inputs:
               key: include_go_ci
-          - provider: static
-            inputs:
-              value: true
+              default: true
 
     issue_tracker:
       description: Issue tracking mechanism rendered into AGENTS.md (github, jira, local, jira+github, or github+local)
@@ -392,9 +394,7 @@ spec:
           - provider: parameter
             inputs:
               key: issue_tracker
-          - provider: static
-            inputs:
-              value: "github"
+              default: "github"
       validate:
         with:
           - provider: validation
@@ -410,9 +410,7 @@ spec:
           - provider: parameter
             inputs:
               key: jira_project
-          - provider: static
-            inputs:
-              value: "PROJ"
+              default: "PROJ"
       validate:
         with:
           - provider: validation
@@ -428,9 +426,7 @@ spec:
           - provider: parameter
             inputs:
               key: owner
-          - provider: static
-            inputs:
-              value: ""
+              default: ""
       validate:
         with:
           - provider: validation
@@ -449,9 +445,7 @@ spec:
           - provider: parameter
             inputs:
               key: repo
-          - provider: static
-            inputs:
-              value: ""
+              default: ""
       validate:
         with:
           - provider: validation
@@ -470,9 +464,7 @@ spec:
           - provider: parameter
             inputs:
               key: require_signed_commits
-          - provider: static
-            inputs:
-              value: true
+              default: true
 
     enable_copilot_ruleset:
       description: Configure GitHub Copilot code review on PR open with review_on_push=false
@@ -482,9 +474,7 @@ spec:
           - provider: parameter
             inputs:
               key: enable_copilot_ruleset
-          - provider: static
-            inputs:
-              value: true
+              default: true
 
     required_approvals:
       description: Required PR approvals on default branch (use 1 for org teams, 0 for solo personal repos)
@@ -494,9 +484,7 @@ spec:
           - provider: parameter
             inputs:
               key: required_approvals
-          - provider: static
-            inputs:
-              value: 1
+              default: 1
       validate:
         with:
           - provider: validation
@@ -524,9 +512,467 @@ spec:
           - provider: parameter
             inputs:
               key: enable_pages
-          - provider: static
+              default: false
+
+    include_github_actions:
+      description: Scaffold GitHub Actions Go CI workflow into the target repository when include_go_ci is enabled
+      type: bool
+      resolve:
+        with:
+          - provider: parameter
             inputs:
-              value: false
+              key: include_github_actions
+              default: true
+
+    github_workflow_path:
+      description: Relative destination path inside repo_dir for the scaffolded GitHub Actions Go CI workflow
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: github_workflow_path
+              default: ".github/workflows/ci.yml"
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              expression: '__self != "" && !regex.match("^([A-Za-z]:[/\\\\]|[/\\\\])", __self) && !regex.match("(^|[/\\\\])\\.\\.([/\\\\]|$)", __self)'
+            message: "github_workflow_path must be a non-empty relative path inside repo_dir"
+
+    include_tekton:
+      description: Scaffold Tekton v1 Task (ci/tekton/go-ci-task.yaml) into the target repository when include_go_ci is enabled
+      type: bool
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: include_tekton
+              default: true
+
+    scafctl_version:
+      description: Pinned scafctl release version rendered into CI workflows and baked into CI images
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: scafctl_version
+              default: "0.49.0"
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              match: '^v?[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$'
+            message: "scafctl_version must be a valid semantic version such as 0.49.0"
+
+    scafctl_version_clean:
+      description: Normalized scafctl release version without a leading v prefix
+      internal: true
+      type: string
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: '_.scafctl_version.startsWith("v") ? _.scafctl_version.substring(1) : _.scafctl_version'
+
+    race:
+      description: Enable the Go race detector when running -a go-ci
+      type: bool
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: race
+              default: true
+
+    run_lint:
+      description: Run golangci-lint static analysis when running -a go-ci
+      type: bool
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: run_lint
+              default: true
+
+    run_gosec:
+      description: Run gosec static security analysis when running -a go-ci
+      type: bool
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: run_gosec
+              default: true
+
+    build_pkg:
+      description: Go package pattern compiled by -a go-ci
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: build_pkg
+              default: "./..."
+
+    output_bin:
+      description: Optional output binary path for go build -o when running -a go-ci
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: output_bin
+              default: ""
+
+    ci_base_image:
+      description: Base Linux container image providing Go, git, curl, and tar for -a bake-ci-image
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: ci_base_image
+              default: "registry.access.redhat.com/ubi9/go-toolset:latest"
+
+    ci_target_image:
+      description: Destination OCI image reference pushed by -a bake-ci-image when ci_output_tar is empty
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: ci_target_image
+              default: "ghcr.io/example/go-ci:latest"
+
+    ci_output_tar:
+      description: Optional local OCI tarball path written by -a bake-ci-image instead of pushing to a remote registry
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: ci_output_tar
+              default: ""
+
+    ci_arch:
+      description: Target Linux CPU architecture for -a bake-ci-image (amd64 or arm64)
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: ci_arch
+              default: "amd64"
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              expression: '__self in ["amd64", "arm64"]'
+            message: "ci_arch must be 'amd64' or 'arm64'"
+
+    ci_actions_file:
+      description: Solution or actions file whose bundle.plugins are pre-warmed into the baked CI image
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: ci_actions_file
+          - provider: cel
+            inputs:
+              expression: 'filepath.exists(_.repo_dir + "/actions.yaml") ? (_.repo_dir + "/actions.yaml") : (_.repo_dir + "/ci/go-ci/actions.yaml")'
+
+    repo_actions_template:
+      description: Rendered root actions.yaml composing ci/go-ci/actions.yaml via provider:solution for target repositories
+      internal: true
+      type: string
+      resolve:
+        with:
+          - provider: go-template
+            inputs:
+              operation: render
+              name: repo-actions-yaml
+              data:
+                expr: |
+                  {
+                    "project_name": _.project_name,
+                    "min_coverage": _.min_coverage
+                  }
+              template: |
+                apiVersion: scafctl.io/v1
+                kind: Solution
+                metadata:
+                  name: {{ printf "%q" (printf "%s-actions" .project_name) }}
+                  version: 0.1.0
+                  displayName: {{ printf "%q" (printf "%s Repository Actions" .project_name) }}
+                  category: workflow
+                  description: Auto-discovered Go CI and developer tool tasks powered by scafctl solution composition.
+                bundle:
+                  plugins:
+                    - name: exec
+                      kind: provider
+                      version: latest
+                    - name: metadata
+                      kind: provider
+                      version: latest
+                spec:
+                  resolvers:
+                    min_coverage:
+                      description: Minimum statement coverage percentage enforced by Go CI
+                      type: int
+                      resolve:
+                        with:
+                          - provider: parameter
+                            inputs:
+                              key: min_coverage
+                              default: {{ .min_coverage }}
+                  workflow:
+                    actions:
+                      install-tools:
+                        displayName: Install Go CI Tools
+                        description: Ensure Go 1.26+, golangci-lint, and gosec are installed locally
+                        explicit: true
+                        provider: solution
+                        inputs:
+                          source: "./ci/go-ci/actions.yaml"
+                          actions:
+                            - install-tools
+                      ci:
+                        displayName: Run Portable Go CI
+                        description: Execute gofmt, go vet, golangci-lint, gosec, race tests, coverage gate, and build
+                        provider: solution
+                        inputs:
+                          source: "./ci/go-ci/actions.yaml"
+                          actions:
+                            - ci
+                          inputs:
+                            workdir: "."
+                            min_coverage:
+                              rslvr: min_coverage
+
+    repo_tekton_template:
+      description: Rendered Tekton v1 Task wrapping ci/go-ci/actions.yaml for target repositories
+      internal: true
+      type: string
+      resolve:
+        with:
+          - provider: go-template
+            inputs:
+              operation: render
+              name: repo-tekton-go-ci
+              data:
+                expr: |
+                  {
+                    "min_coverage": _.min_coverage,
+                    "go_version": _.go_version,
+                    "scafctl_version": _.scafctl_version_clean,
+                    "ci_base_image": _.ci_base_image
+                  }
+              template: |
+                apiVersion: tekton.dev/v1
+                kind: Task
+                metadata:
+                  name: scafctl-go-ci
+                  labels:
+                    app.kubernetes.io/part-of: go-ci
+                    ci.oakwood-commons.io/runner: scafctl
+                spec:
+                  description: >-
+                    Execute the portable scafctl Go CI pipeline (gofmt, go vet, golangci-lint,
+                    gosec, go test -race with coverage threshold, and go build) inside a shared
+                    repository workspace.
+                  workspaces:
+                    - name: source
+                      description: Workspace containing the checked-out Go repository and ci/go-ci/actions.yaml
+                  params:
+                    - name: actions-file
+                      type: string
+                      description: Relative path to the scafctl Go CI actions file inside the workspace
+                      default: ci/go-ci/actions.yaml
+                    - name: workdir
+                      type: string
+                      description: Go module directory to test and build (relative to workspace root)
+                      default: "."
+                    - name: build-pkg
+                      type: string
+                      description: Go package pattern to compile
+                      default: "./..."
+                    - name: min-coverage
+                      type: string
+                      description: Minimum statement coverage percentage (0-100)
+                      default: {{ printf "%q" (toString .min_coverage) }}
+                    - name: go-version
+                      type: string
+                      description: Pinned Go toolchain version installed if Go 1.26+ is missing
+                      default: {{ printf "%q" .go_version }}
+                    - name: scafctl-version
+                      type: string
+                      description: Release version of oakwood-commons/scafctl (without leading v) when not pre-baked
+                      default: {{ printf "%q" .scafctl_version }}
+                    - name: go-image
+                      type: string
+                      description: Container image providing Go, git, curl, and tar (or pre-baked via agentic-code -a bake-ci-image)
+                      default: {{ printf "%q" .ci_base_image }}
+                  steps:
+                    - name: run-scafctl-go-ci
+                      image: $(params.go-image)
+                      workingDir: $(workspaces.source.path)
+                      env:
+                        - name: HOME
+                          value: /tekton/home
+                        - name: GOPATH
+                          value: $(workspaces.source.path)/.cache/gopath
+                        - name: GOCACHE
+                          value: $(workspaces.source.path)/.cache/gocache
+                        - name: GOLANGCI_LINT_CACHE
+                          value: $(workspaces.source.path)/.cache/golangci-lint
+                        - name: ACTIONS_FILE
+                          value: $(params.actions-file)
+                        - name: WORKDIR
+                          value: $(params.workdir)
+                        - name: BUILD_PKG
+                          value: $(params.build-pkg)
+                        - name: MIN_COVERAGE
+                          value: $(params.min-coverage)
+                        - name: GO_VERSION
+                          value: $(params.go-version)
+                        - name: SCAFCTL_VERSION
+                          value: $(params.scafctl-version)
+                      script: |
+                        #!/usr/bin/env bash
+                        set -euo pipefail
+                        TOOLS_BIN="$(pwd)/.tool/bin"
+                        mkdir -p "$TOOLS_BIN" "$GOPATH" "$GOCACHE" "$GOLANGCI_LINT_CACHE"
+                        export PATH="$TOOLS_BIN:$PATH"
+                        if ! command -v scafctl >/dev/null 2>&1; then
+                          ARCH="$(uname -m)"
+                          case "$ARCH" in
+                            x86_64|amd64) SCAFCTL_ARCH="x86_64" ;;
+                            aarch64|arm64) SCAFCTL_ARCH="arm64" ;;
+                            *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;;
+                          esac
+                          VER="${SCAFCTL_VERSION#v}"
+                          DOWNLOAD_URL="https://github.com/oakwood-commons/scafctl/releases/download/v${VER}/scafctl_${VER}_Linux_${SCAFCTL_ARCH}.tar.gz"
+                          (
+                            TMP_DIR="$(mktemp -d)"
+                            trap 'rm -rf "$TMP_DIR"' EXIT
+                            curl -fsSL "$DOWNLOAD_URL" -o "${TMP_DIR}/scafctl.tar.gz"
+                            tar -xzf "${TMP_DIR}/scafctl.tar.gz" -C "$TMP_DIR"
+                            cp "${TMP_DIR}/scafctl" "${TOOLS_BIN}/scafctl"
+                            chmod +x "${TOOLS_BIN}/scafctl"
+                          )
+                        fi
+                        scafctl run action ci -f "$ACTIONS_FILE" \
+                          "workdir=${WORKDIR}" \
+                          "tools_bin=${TOOLS_BIN}" \
+                          "build_pkg=${BUILD_PKG}" \
+                          "min_coverage=${MIN_COVERAGE}" \
+                          "go_version=${GO_VERSION}"
+
+    repo_gha_template:
+      description: Rendered GitHub Actions Go CI workflow wrapping ci/go-ci/actions.yaml for target repositories
+      internal: true
+      type: string
+      resolve:
+        with:
+          - provider: go-template
+            inputs:
+              operation: render
+              name: repo-github-actions-ci
+              leftDelim: "[["
+              rightDelim: "]]"
+              data:
+                expr: |
+                  {
+                    "min_coverage": _.min_coverage,
+                    "scafctl_version": _.scafctl_version_clean
+                  }
+              template: |
+                name: Go CI (scafctl)
+
+                on:
+                  push:
+                    branches: [main]
+                  pull_request:
+                    branches: [main]
+
+                permissions:
+                  contents: read
+
+                concurrency:
+                  group: go-ci-${{ github.ref }}
+                  cancel-in-progress: true
+
+                defaults:
+                  run:
+                    shell: bash
+
+                jobs:
+                  go-ci:
+                    name: Go CI
+                    runs-on: ubuntu-latest
+                    env:
+                      SCAFCTL_VERSION: [[ printf "%q" .scafctl_version ]]
+                    steps:
+                      - name: Checkout
+                        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+                      - name: Set up Go
+                        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+                        with:
+                          go-version-file: go.mod
+                          cache: true
+
+                      - name: Cache scafctl & CI tools
+                        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+                        with:
+                          path: .tool/bin
+                          key: tools-${{ runner.os }}-${{ runner.arch }}-scafctl-${{ env.SCAFCTL_VERSION }}-${{ hashFiles('ci/go-ci/actions.yaml') }}
+
+                      - name: Install scafctl
+                        run: |
+                          set -euo pipefail
+                          TOOLS_BIN="${GITHUB_WORKSPACE}/.tool/bin"
+                          mkdir -p "$TOOLS_BIN"
+                          echo "$TOOLS_BIN" >> "$GITHUB_PATH"
+                          case "${RUNNER_ARCH}" in
+                            X64) SCAFCTL_ARCH="x86_64" ;;
+                            ARM64) SCAFCTL_ARCH="arm64" ;;
+                            *) echo "Unsupported RUNNER_ARCH: ${RUNNER_ARCH}" >&2; exit 1 ;;
+                          esac
+                          VER="${SCAFCTL_VERSION#v}"
+                          if [ "${RUNNER_OS}" = "Windows" ]; then
+                            BIN_NAME="scafctl.exe"
+                            ARCHIVE="scafctl_${VER}_Windows_${SCAFCTL_ARCH}.zip"
+                          else
+                            BIN_NAME="scafctl"
+                            ARCHIVE="scafctl_${VER}_${RUNNER_OS}_${SCAFCTL_ARCH}.tar.gz"
+                          fi
+                          if [ ! -x "${TOOLS_BIN}/${BIN_NAME}" ]; then
+                            URL="https://github.com/oakwood-commons/scafctl/releases/download/v${VER}/${ARCHIVE}"
+                            (
+                              TMP_DIR="$(mktemp -d)"
+                              trap 'rm -rf "$TMP_DIR"' EXIT
+                              curl -fsSL "$URL" -o "${TMP_DIR}/${ARCHIVE}"
+                              if [ "${RUNNER_OS}" = "Windows" ]; then
+                                tar.exe -xf "${TMP_DIR}/${ARCHIVE}" -C "$TMP_DIR"
+                              else
+                                tar -xzf "${TMP_DIR}/${ARCHIVE}" -C "$TMP_DIR"
+                              fi
+                              cp "${TMP_DIR}/${BIN_NAME}" "${TOOLS_BIN}/${BIN_NAME}"
+                              chmod +x "${TOOLS_BIN}/${BIN_NAME}"
+                            )
+                          fi
+                          "${TOOLS_BIN}/${BIN_NAME}" version
+
+                      - name: Run portable Go CI via scafctl
+                        run: |
+                          scafctl run action ci -f ./ci/go-ci/actions.yaml \
+                            workdir=. \
+                            build_pkg=./... \
+                            min_coverage=[[ .min_coverage ]]
 
     user_tree:
       description: User-level OpenCode starter files bundled in user-opencode/
@@ -1400,17 +1846,109 @@ spec:
           content:
             expr: "_.go_ci_source.content"
           createDirs: true
-          onConflict: skip-unchanged
+          onConflict:
+            expr: '_.overwrite ? "overwrite" : "skip"'
+          backup: true
+          permissions: "0644"
+
+      write-repo-actions:
+        displayName: Write Root Repository actions.yaml
+        description: Render root actions.yaml composing ci/go-ci/actions.yaml (skipping existing actions.yaml unless overwrite=true)
+        explicit: true
+        dependsOn:
+          - write-repo-go-ci
+        when:
+          expr: "_.include_go_ci"
+        provider: file
+        inputs:
+          operation: write
+          path:
+            expr: '_.repo_dir + "/actions.yaml"'
+          content:
+            rslvr: repo_actions_template
+          createDirs: true
+          onConflict:
+            expr: '_.overwrite ? "overwrite" : "skip"'
+          backup: true
+          permissions: "0644"
+
+      merge-repo-gitignore:
+        displayName: Merge CI Ignore Entries into .gitignore
+        description: Append deduplicated local tool, cache, build, coverage, and scratch ignore patterns to .gitignore
+        explicit: true
+        dependsOn:
+          - write-repo-contracts
+        when:
+          expr: "_.include_go_ci"
+        provider: file
+        inputs:
+          operation: merge
+          format: lines
+          path:
+            expr: '_.repo_dir + "/.gitignore"'
+          content: |
+            .tool/
+            .cache/
+            dist/
+            temp/
+            coverage.*
+            *.coverprofile
+            *.bak
+          createDirs: true
+          backup: true
+          permissions: "0644"
+
+      write-repo-tekton-task:
+        displayName: Write Tekton Go CI Task
+        description: Render ci/tekton/go-ci-task.yaml into repo_dir when include_go_ci and include_tekton are enabled
+        explicit: true
+        dependsOn:
+          - write-repo-go-ci
+        when:
+          expr: "_.include_go_ci && _.include_tekton"
+        provider: file
+        inputs:
+          operation: write
+          path:
+            expr: '_.repo_dir + "/ci/tekton/go-ci-task.yaml"'
+          content:
+            rslvr: repo_tekton_template
+          createDirs: true
+          onConflict:
+            expr: '_.overwrite ? "overwrite" : "skip"'
+          backup: true
+          permissions: "0644"
+
+      write-repo-github-workflow:
+        displayName: Write GitHub Actions Go CI Workflow
+        description: Render GitHub Actions Go CI workflow into repo_dir when include_go_ci and include_github_actions are enabled
+        explicit: true
+        dependsOn:
+          - write-repo-go-ci
+        when:
+          expr: "_.include_go_ci && _.include_github_actions"
+        provider: file
+        inputs:
+          operation: write
+          path:
+            expr: '_.repo_dir + "/" + _.github_workflow_path'
+          content:
+            rslvr: repo_gha_template
+          createDirs: true
+          onConflict:
+            expr: '_.overwrite ? "overwrite" : "skip"'
           backup: true
           permissions: "0644"
 
       init-repo:
-        displayName: Initialize Repository Contracts
-        description: Scaffold AGENTS.md, REVIEW.md, Copilot instructions, and optional Go CI into repo_dir
+        displayName: Initialize Repository Contracts & CI
+        description: Scaffold AGENTS.md, REVIEW.md, Copilot instructions, root actions.yaml, GitHub Actions, and Tekton CI into repo_dir
         explicit: true
         dependsOn:
-          - write-repo-contracts
-          - write-repo-go-ci
+          - write-repo-actions
+          - merge-repo-gitignore
+          - write-repo-tekton-task
+          - write-repo-github-workflow
         provider: static
         inputs:
           value:
@@ -1420,6 +1958,271 @@ spec:
               rslvr: project_name
             module_name:
               rslvr: module_name
+            include_go_ci:
+              rslvr: include_go_ci
+
+      go-ci:
+        displayName: Run Portable Go CI
+        description: Execute the bundled portable Go CI workflow against repo_dir via native solution composition
+        explicit: true
+        provider: solution
+        timeout: 10m
+        inputs:
+          source: "./go-ci/actions.yaml"
+          actions:
+            - ci
+          inputs:
+            workdir:
+              rslvr: repo_dir
+            tools_bin:
+              expr: '_.repo_dir + "/.tool/bin"'
+            go_version:
+              rslvr: go_version
+            min_coverage:
+              rslvr: min_coverage
+            race:
+              rslvr: race
+            run_lint:
+              rslvr: run_lint
+            run_gosec:
+              rslvr: run_gosec
+            build_pkg:
+              rslvr: build_pkg
+            output_bin:
+              rslvr: output_bin
+
+      prepare-ci-stage:
+        displayName: Prepare Clean CI Image Staging Directory
+        description: Reset temporary rootfs and download staging directories before fetching target-architecture artifacts
+        explicit: true
+        provider: exec
+        timeout: 1m
+        inputs:
+          env:
+            STAGE_ROOT:
+              expr: '_.repo_dir + "/temp/ci-image-rootfs"'
+            DL_DIR:
+              expr: '_.repo_dir + "/temp/ci-image-download"'
+            OUTPUT_TAR:
+              rslvr: ci_output_tar
+          command: |
+            set -e
+            rm -rf "$STAGE_ROOT" "$DL_DIR"
+            mkdir -p "$STAGE_ROOT/usr/local/bin" "$STAGE_ROOT/opt/scafctl-cache/scafctl/plugins" "$DL_DIR"
+            if [ -n "$OUTPUT_TAR" ]; then
+              case "$OUTPUT_TAR" in
+                */*|*\\*) mkdir -p "${OUTPUT_TAR%[/\\]*}" ;;
+              esac
+            fi
+
+      fetch-scafctl-release:
+        displayName: Fetch scafctl Release Metadata
+        description: Query GitHub release metadata for the pinned scafctl version to locate Linux archives and digests
+        explicit: true
+        provider: github
+        inputs:
+          operation: api_call
+          method: GET
+          endpoint:
+            expr: '"/repos/oakwood-commons/scafctl/releases/tags/v" + _.scafctl_version_clean'
+
+      fetch-scafctl-checksums:
+        displayName: Download scafctl Release SHA256SUMS
+        description: Fetch the published SHA256SUMS manifest over HTTPS for archive verification
+        explicit: true
+        dependsOn:
+          - fetch-scafctl-release
+        provider: http
+        inputs:
+          method: GET
+          acceptableStatusCodes: [200]
+          url:
+            expr: |
+              cel.bind(
+                sums,
+                __actions["fetch-scafctl-release"].results.result.assets.filter(a, a.name.endsWith("_SHA256SUMS")),
+                size(sums) == 0
+                  ? debug.throw("No _SHA256SUMS asset found in scafctl release v" + _.scafctl_version_clean)
+                  : sums[0].browser_download_url
+              )
+
+      write-ci-scafctl-checksum:
+        displayName: Verify & Record Expected Linux Archive Checksum
+        description: Cross-check SHA256SUMS against GitHub release asset digest in CEL and write verified checksum file
+        explicit: true
+        dependsOn:
+          - prepare-ci-stage
+          - fetch-scafctl-checksums
+        provider: file
+        inputs:
+          operation: write
+          createDirs: true
+          onConflict: overwrite
+          permissions: "0600"
+          path:
+            expr: '_.repo_dir + "/temp/ci-image-download/SHA256SUMS"'
+          content:
+            expr: |
+              cel.bind(
+                assetName,
+                "scafctl_" + _.scafctl_version_clean + "_Linux_" + (_.ci_arch == "amd64" ? "x86_64" : "arm64") + ".tar.gz",
+                cel.bind(
+                  relMatches,
+                  __actions["fetch-scafctl-release"].results.result.assets.filter(a, a.name == assetName),
+                  size(relMatches) == 0
+                    ? debug.throw("Release archive asset not found: " + assetName)
+                    : cel.bind(
+                        relAsset,
+                        relMatches[0],
+                        cel.bind(
+                          sumMatches,
+                          regex.split("\\r?\\n", __actions["fetch-scafctl-checksums"].results.body).filter(
+                            l, l.endsWith("  " + assetName) || l.endsWith(" *" + assetName)
+                          ),
+                          size(sumMatches) == 0
+                            ? debug.throw("Missing SHA256SUMS entry for " + assetName)
+                            : cel.bind(
+                                shaHex,
+                                regex.split("\\s+", sumMatches[0].trim())[0].lowerAscii(),
+                                !regex.match("^[0-9a-f]{64}$", shaHex)
+                                  ? debug.throw("Malformed SHA-256 hex digest for " + assetName)
+                                  : ("digest" in relAsset && relAsset.digest != null && relAsset.digest != "" && relAsset.digest.lowerAscii() != "sha256:" + shaHex)
+                                    ? debug.throw("SHA256SUMS mismatch against GitHub release asset digest for " + assetName)
+                                    : shaHex + "  scafctl.tar.gz\n"
+                              )
+                        )
+                      )
+                )
+              )
+
+      download-ci-scafctl:
+        displayName: Download scafctl Linux Release Archive
+        description: Download the target Linux scafctl release archive for checksum verification
+        explicit: true
+        dependsOn:
+          - write-ci-scafctl-checksum
+        provider: exec
+        timeout: 5m
+        inputs:
+          command: curl
+          args:
+            - "-fsSL"
+            - "--create-dirs"
+            - "-o"
+            - expr: '_.repo_dir + "/temp/ci-image-download/scafctl.tar.gz"'
+            - expr: |
+                cel.bind(
+                  assetName,
+                  "scafctl_" + _.scafctl_version_clean + "_Linux_" + (_.ci_arch == "amd64" ? "x86_64" : "arm64") + ".tar.gz",
+                  cel.bind(
+                    matches,
+                    __actions["fetch-scafctl-release"].results.result.assets.filter(a, a.name == assetName),
+                    size(matches) == 0 ? debug.throw("Release archive asset not found: " + assetName) : matches[0].browser_download_url
+                  )
+                )
+
+      stage-ci-scafctl:
+        displayName: Verify Checksum & Stage scafctl Binary
+        description: Verify SHA-256 digest of the downloaded Linux archive and extract scafctl into staging /usr/local/bin
+        explicit: true
+        dependsOn:
+          - download-ci-scafctl
+        provider: exec
+        timeout: 2m
+        inputs:
+          workingDir:
+            expr: '_.repo_dir + "/temp/ci-image-download"'
+          env:
+            TARGET_OS:
+              expr: "_.platform.os"
+            STAGE_BIN_DIR: "../ci-image-rootfs/usr/local/bin"
+          command: |
+            set -e
+            CR="$(printf '\r')"
+            SUM_LINE="$(cat SHA256SUMS)"
+            EXPECTED_SHA="${SUM_LINE%% *}"
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum -c SHA256SUMS
+            elif command -v shasum >/dev/null 2>&1; then
+              shasum -a 256 -c SHA256SUMS
+            elif [ "$TARGET_OS" = "windows" ] && command -v certutil >/dev/null 2>&1; then
+              CERT_OUT="$(certutil -hashfile scafctl.tar.gz SHA256)"
+              ACTUAL_SHA=""
+              while IFS= read -r line; do
+                line="${line%"$CR"}"
+                line="${line// /}"
+                case "$line" in
+                  [0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]*)
+                    if [ "${#line}" -eq 64 ]; then
+                      ACTUAL_SHA="$(printf '%s' "$line" | tr 'A-F' 'a-f')"
+                    fi
+                    ;;
+                esac
+              done <<EOF
+            $CERT_OUT
+            EOF
+              if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+                echo "SHA-256 mismatch: expected ${EXPECTED_SHA}, got ${ACTUAL_SHA}" >&2
+                exit 1
+              fi
+            else
+              echo "No SHA-256 verifier (sha256sum, shasum, or certutil) available" >&2
+              exit 1
+            fi
+            mkdir -p "$STAGE_BIN_DIR"
+            if [ "$TARGET_OS" = "windows" ] && command -v tar.exe >/dev/null 2>&1; then
+              tar.exe -xzf scafctl.tar.gz -C "$STAGE_BIN_DIR" scafctl
+            else
+              tar -xzf scafctl.tar.gz -C "$STAGE_BIN_DIR" scafctl
+            fi
+
+      prewarm-ci-plugins:
+        displayName: Pre-Warm Linux Plugin Cache
+        description: Pre-fetch Linux provider and auth-handler plugins declared in actions.yaml into staging XDG_CACHE_HOME
+        explicit: true
+        dependsOn:
+          - prepare-ci-stage
+        provider: exec
+        timeout: 5m
+        inputs:
+          command: scafctl
+          args:
+            - "plugins"
+            - "install"
+            - "-f"
+            - rslvr: ci_actions_file
+            - "--platform"
+            - expr: '"linux/" + _.ci_arch'
+            - "--cache-dir"
+            - expr: '_.repo_dir + "/temp/ci-image-rootfs/opt/scafctl-cache/scafctl/plugins"'
+
+      bake-ci-image:
+        displayName: Bake Daemonless OCI CI Image
+        description: Layer checksum-verified scafctl Linux binary and pre-warmed plugin cache onto ci_base_image via provider:oci
+        explicit: true
+        dependsOn:
+          - stage-ci-scafctl
+          - prewarm-ci-plugins
+        provider: oci
+        timeout: 10m
+        inputs:
+          operation: mutate
+          ref:
+            rslvr: ci_base_image
+          dst:
+            rslvr: ci_target_image
+          output:
+            rslvr: ci_output_tar
+          platform:
+            expr: '"linux/" + _.ci_arch'
+          set_platform:
+            expr: '"linux/" + _.ci_arch'
+          layer_root: "/"
+          layer_mode: "0755"
+          layers:
+            - expr: '_.repo_dir + "/temp/ci-image-rootfs"'
+          env:
+            - "XDG_CACHE_HOME=/opt/scafctl-cache"
 
       verify-github-target:
         displayName: Verify GitHub Owner & Repo Parameters
@@ -1434,7 +2237,7 @@ spec:
               rslvr: repo
           command: |
             if [ -z "$GH_OWNER" ] || [ -z "$GH_REPO" ]; then
-              echo "Both -r owner=<org-or-user> and -r repo=<repo-name> are required for configure-github." >&2
+              echo "Both owner=<org-or-user> and repo=<repo-name> are required for configure-github." >&2
               exit 1
             fi
             echo "Configuring GitHub repository: ${GH_OWNER}/${GH_REPO}"
@@ -1935,3 +2738,116 @@ spec:
         assertions:
           - expression: '__output.__status == "failed"'
             message: Invalid owner should report failed validation status
+
+      scaffold-repo-ci-pipelines:
+        extends: [_starter-files]
+        description: Verify init-repo normalizes relative repo_dir against __cwd and scaffolds root actions.yaml, .gitignore, Tekton Task, and GitHub Actions workflow
+        command: [run, solution]
+        args:
+          - -a
+          - init-repo
+          - repo_dir=./sandbox-ci
+          - project_name=orders-api
+          - module_name=github.com/acme/orders-api
+          - min_coverage=80
+          - -o
+          - json
+        exitCode: 0
+        assertions:
+          - expression: '__output.actions["init-repo"].results.project_name == "orders-api"'
+            message: init-repo should report initialized project_name
+          - expression: '!__output.actions["init-repo"].results.initialized_repo.startsWith(".") && __output.actions["init-repo"].results.initialized_repo.endsWith("sandbox-ci")'
+            message: Relative repo_dir should normalize against __cwd to an absolute path
+          - expression: '__output.actions["write-repo-actions"].results.success == true && __output.actions["write-repo-actions"].results.status == "created"'
+            message: write-repo-actions should create root actions.yaml
+          - expression: '__output.actions["merge-repo-gitignore"].results.success == true'
+            message: merge-repo-gitignore should merge .gitignore entries
+          - expression: '__output.actions["write-repo-tekton-task"].results.success == true'
+            message: write-repo-tekton-task should write ci/tekton/go-ci-task.yaml
+          - expression: '__output.actions["write-repo-github-workflow"].results.success == true'
+            message: write-repo-github-workflow should write .github/workflows/ci.yml
+
+      verify-go-ci-action:
+        extends: [_starter-files]
+        description: Verify opt-in go-ci action composes bundled go-ci/actions.yaml via provider:solution
+        command: [run, solution]
+        args:
+          - -a
+          - go-ci
+          - repo_dir=./sandbox-go
+          - min_coverage=75
+          - --dry-run
+          - -o
+          - json
+        exitCode: 0
+        assertions:
+          - expression: "__output.dryRun == true"
+            message: go-ci dry-run should report dryRun=true
+          - expression: '__output.actionPlan.exists(a, a.name == "go-ci" && a.provider == "solution")'
+            message: go-ci should execute via native solution provider
+
+      dry-run-bake-ci-image:
+        extends: [_starter-files]
+        description: Verify opt-in bake-ci-image action plans GitHub release lookup, HTTP checksum fetch, plugin pre-warm, and daemonless OCI mutate
+        command: [run, solution]
+        args:
+          - -a
+          - bake-ci-image
+          - repo_dir=./sandbox-bake
+          - ci_output_tar=./dist/ci-image.tar
+          - --dry-run
+          - -o
+          - json
+        exitCode: 0
+        assertions:
+          - expression: "__output.dryRun == true"
+            message: bake-ci-image dry-run should report dryRun=true
+          - expression: '__output.actionPlan.exists(a, a.name == "fetch-scafctl-release" && a.provider == "github")'
+            message: bake-ci-image plan should fetch GitHub release metadata
+          - expression: '__output.actionPlan.exists(a, a.name == "fetch-scafctl-checksums" && a.provider == "http")'
+            message: bake-ci-image plan should fetch SHA256SUMS via HTTP provider
+          - expression: '__output.actionPlan.exists(a, a.name == "prewarm-ci-plugins" && a.provider == "exec")'
+            message: bake-ci-image plan should pre-warm Linux plugins
+          - expression: '__output.actionPlan.exists(a, a.name == "bake-ci-image" && a.provider == "oci" && a.wouldDo.contains("./dist/ci-image.tar"))'
+            message: bake-ci-image plan should mutate base image into local OCI tarball
+
+      skip-existing-repo-actions:
+        extends: [_starter-files]
+        description: Skip overwriting an existing actions.yaml during init-repo when overwrite=false
+        init:
+          - command: |
+              mkdir -p ./sandbox-existing
+              printf 'apiVersion: scafctl.io/v1\nkind: Solution\nmetadata:\n  name: custom-service-tasks\n  version: 2.3.0\n' > ./sandbox-existing/actions.yaml
+        command: [run, solution]
+        args:
+          - -a
+          - init-repo
+          - repo_dir=./sandbox-existing
+          - project_name=ignored-name
+          - -o
+          - json
+        exitCode: 0
+        assertions:
+          - expression: '__output.actions["write-repo-actions"].results.status == "skipped"'
+            message: Existing actions.yaml should be skipped by default when overwrite=false
+
+      overwrite-existing-repo-actions:
+        extends: [_starter-files]
+        description: Overwrite an existing actions.yaml with a .bak backup during init-repo when overwrite=true
+        init:
+          - command: |
+              mkdir -p ./sandbox-overwrite
+              printf 'apiVersion: scafctl.io/v1\nkind: Solution\nmetadata:\n  name: custom-service-tasks\n  version: 2.3.0\n' > ./sandbox-overwrite/actions.yaml
+        command: [run, solution]
+        args:
+          - -a
+          - init-repo
+          - repo_dir=./sandbox-overwrite
+          - project_name=orders-api
+          - overwrite=true
+          - -o
+          - json
+        exitCode: 0
+        assertions:
+          - expression: '__output.actions["write-repo-actions"].results.status == "overwritten" && __output.actions["write-repo-actions"].results.backupPath != ""'
+            message: Existing actions.yaml should be overwritten with a backup when overwrite=true

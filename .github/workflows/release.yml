@@ -21,7 +21,7 @@ jobs:
     outputs:
       image_ref: ${{ steps.push.outputs.image_ref }}
     env:
-      SCAFCTL_VERSION: "0.47.0"
+      SCAFCTL_VERSION: "0.49.0"
       SOLUTION_NAME: "agentic-code"
       CATALOG_REGISTRY: "ghcr.io/oakwood-commons"
     steps:
@@ -43,8 +43,9 @@ jobs:
           TOOLS_BIN="${GITHUB_WORKSPACE}/.tool/bin"
           mkdir -p "$TOOLS_BIN"
           echo "$TOOLS_BIN" >> "$GITHUB_PATH"
-          ARCHIVE="scafctl_${SCAFCTL_VERSION}_Linux_x86_64.tar.gz"
-          URL="https://github.com/oakwood-commons/scafctl/releases/download/v${SCAFCTL_VERSION}/${ARCHIVE}"
+          VER="${SCAFCTL_VERSION#v}"
+          ARCHIVE="scafctl_${VER}_Linux_x86_64.tar.gz"
+          URL="https://github.com/oakwood-commons/scafctl/releases/download/v${VER}/${ARCHIVE}"
           (
             TMP_DIR="$(mktemp -d)"
             trap 'rm -rf "$TMP_DIR"' EXIT
@@ -72,12 +73,11 @@ jobs:
           scafctl package solution -f ./scafctl/solution.yaml \
             --name "${SOLUTION_NAME}" \
             --version "${VERSION}" \
-            --no-vendor \
             --force
-          scafctl catalog push solution "${SOLUTION_NAME}@${VERSION}" \
-            --catalog "${CATALOG_REGISTRY}" \
+          scafctl catalog push "${SOLUTION_NAME}@${VERSION}" \
+            -c "${CATALOG_REGISTRY}" \
             --force
-          scafctl catalog index push --catalog "${CATALOG_REGISTRY}"
+          scafctl catalog index push -c "${CATALOG_REGISTRY}"
 
           DIGEST="$(scafctl catalog inspect "${SOLUTION_NAME}@${VERSION}" --catalog "${CATALOG_REGISTRY}" -o json | jq -r '.digest')"
           if [ -z "$DIGEST" ] || [ "$DIGEST" = "null" ]; then

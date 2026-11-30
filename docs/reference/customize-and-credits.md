@@ -49,11 +49,11 @@ one file (`~/.config/opencode/opencode.jsonc`):
 - **Hybrid local GPU + cloud escalation (`ollama-hybrid`):** If you run local
   coding models via Ollama and want `$0` everyday coding loops while keeping
   strong cloud models on `planner`, `code-reviewer`, and `review-buster`,
-  install the hybrid profile (add `-r overwrite=true` if switching an
+  install the hybrid profile (add `overwrite=true` if switching an
   already-installed `cloud` starter config; `.bak` backups are created
   automatically):
   ~~~shell
-  scafctl run solution agentic-code -r profile=ollama-hybrid -r overwrite=true
+  scafctl run solution agentic-code profile=ollama-hybrid overwrite=true
   ~~~
 
 ---
@@ -89,22 +89,27 @@ To enable either or both, add a `"plugins"` array to `~/.config/opencode/opencod
 
 Running `scafctl run solution agentic-code` places a minimal, agnostic set of
 files into `~/.config/opencode/` (generated directly from the solution bundle
-via `scafctl run solution agentic-code --action list-files -o tree`; browse the
-full text of each playbook in
+via `scafctl run solution agentic-code -a list-files -o tree`; browse the full
+text of each playbook in
 [Skills, Agents & Commands](/docs/reference/skills-and-agents.md)):
 
 {{< resource-code "opencode-tree.txt" "tree" >}}
 
-Common user-setup and `--action install-go` overrides (`-r key=value`):
-- **`harness`** (`"opencode"` default | `"agy"` | `"both"`), **`config_dir`**
+Common user-setup and `-a install-go` overrides (`key=value` or `-r key=value`):
+- **`harness`** (`"opencode"` default, `"agy"`, or `"both"`), **`config_dir`**
   (`~/.config/opencode`), and **`agy_config_dir`** (`~/.gemini/config`).
-- **`overwrite`** (`false` default | `true` to refresh bundled skills, agents,
+- **`overwrite`** (`false` default, or `true` to refresh bundled skills, agents,
   commands, and OpenCode profile with `.bak` backups while preserving unrelated
   `mcp_config.json` servers).
 - **`install_gh`** (`true` default), **`gh_version`** (`"2.106.0"`), and
   **`user_bin_dir`** (`~/.local/bin`) for non-root CLI shims.
 - **`go_version`** (`"1.26.11"`) and **`go_install_dir`** (`~/.local/go`) when
-  running `--action install-go`.
+  running `-a install-go`.
+- **Custom task discovery & plugin cache:** in `~/.config/scafctl/config.yaml`,
+  set `discovery.additionalFileNames` to auto-discover project-specific task
+  files alongside `actions.yaml`, and manage `registryHash`-isolated plugin
+  binaries with `scafctl plugins search`, `scafctl plugins install`,
+  `scafctl plugins list`, and `scafctl plugins remove`.
 
 ---
 
@@ -118,15 +123,18 @@ from the same single-source bundle:
 scafctl run solution agentic-code
 
 # Antigravity (agy) only (-> ~/.gemini/config)
-scafctl run solution agentic-code -r harness=agy
+scafctl run solution agentic-code harness=agy
 
 # Install and keep both harnesses configured on the same machine
-scafctl run solution agentic-code -r harness=both
+scafctl run solution agentic-code harness=both
+
+# Register scafctl MCP + authoring SKILL.md in VS Code, Claude Code, or Cursor
+scafctl mcp init --target all --scope user --dry-run
 ~~~
 
 Because `agy` uses built-in slash commands rather than a user `commands/*.md`
 folder and relies on `SKILL.md` playbooks when the main agent executes roles
-inline, `-r harness=agy` uses `scafctl` CEL transforms to automatically export
+inline, `harness=agy` uses `scafctl` CEL transforms to automatically export
 role agents and standalone commands as companion `~/.gemini/config/skills/*/SKILL.md`
 playbooks alongside `~/.gemini/config/agents/*/agent.md`,
 `~/.gemini/config/rules/workflow-policy.md`,
@@ -135,16 +143,17 @@ playbooks alongside `~/.gemini/config/agents/*/agent.md`,
 
 Because **repo contracts** (`AGENTS.md`, `REVIEW.md`, `ci/go-ci/actions.yaml`)
 are plain repository files, the exact same 5-step process also maps cleanly onto
-other harnesses:
+other harnesses (and `scafctl mcp init` idempotently wires `scafctl mcp serve`
+plus the `scafctl` authoring skill into any of them):
 
-| Layer | OpenCode (`-r harness=opencode`) | Antigravity (`-r harness=agy`) | Claude Code | Cursor / VS Code + Copilot |
+| Layer | OpenCode (`harness=opencode`) | Antigravity (`harness=agy`) | Claude Code | Cursor / VS Code + Copilot |
 |---|---|---|---|---|
 | **Repo Contract** | `AGENTS.md` + `REVIEW.md` | `AGENTS.md` + `REVIEW.md` | `AGENTS.md` (or pointer in `CLAUDE.md`) + `REVIEW.md` | `AGENTS.md` + `.github/copilot-instructions.md` -> `REVIEW.md` |
 | **Standing Rules** | `~/.config/opencode/instructions/workflow-policy.md` | `~/.gemini/config/rules/workflow-policy.md` | `~/.claude/CLAUDE.md` | User rules / `.cursor/rules/*.mdc` |
 | **Personal Skills** | `~/.config/opencode/skills/*/SKILL.md` (26 domain skills) | `~/.gemini/config/skills/*/SKILL.md` (26 domain + 14 agent/command companion skills) | `~/.claude/skills/*/SKILL.md` | `.cursor/rules/*.mdc` or `.github/skills/*/SKILL.md` |
 | **Isolated Subagents** | `~/.config/opencode/agents/*.md` | `~/.gemini/config/agents/*/agent.md` (`invoke_subagent`, `Model: "inherit"`) | `.claude/agents/*.md` (`Task` tool) | Background / review agent modes |
 | **Slash Commands** | `~/.config/opencode/commands/*.md` | Built-in (`/plan`, `/boost`, `/swarm`) + companion skills | `~/.claude/commands/*.md` | `.github/prompts/*.prompt.md` |
-| **`scafctl` MCP** | `opencode.jsonc` (`mcp.servers.scafctl`) | `~/.gemini/config/mcp_config.json` (`mcpServers.scafctl`) | `claude_desktop_config.json` / `.mcp.json` | `.vscode/mcp.json` / `.cursor/mcp.json` |
+| **`scafctl` MCP** | `opencode.jsonc` (`mcp.servers.scafctl`) | `~/.gemini/config/mcp_config.json` (`mcpServers.scafctl`) | `scafctl mcp init --target claude` | `scafctl mcp init --target vscode --target cursor` |
 
 > [!NOTE]
 > **Scaling to parallel branches:** Ready to work three or four independent
