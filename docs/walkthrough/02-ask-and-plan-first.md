@@ -48,6 +48,34 @@ prompt. Each installed [skill](/docs/reference/glossary.md#skill) has a short
   `/create-issue`, `/wait-what`, `/finish-issue`) whenever you want a **100%
   deterministic override**.
 
+## Two Guardrails Before Any File Changes
+
+Two habits in `workflow-policy.md` and `planner` keep early exploration safe so
+you can think out loud with the AI without triggering surprise edits:
+
+1. **Questions Authorize Reads, Commands Authorize Writes:** Asking a question
+   (*"should we..."*, *"could we..."*, *"would a lazy check wipe click
+   counts?"*, *"how does `MemoryStore` lock entries right now?"*) authorizes
+   **read-only** codebase inspection (`grep`, `read_file`, schema lookups) and
+   ends the turn with a direct answer. Mutating files, committing, pushing, or
+   calling write APIs starts **only** when you give an explicit imperative
+   (*"go ahead"*, *"implement Step 1"*, *"create the issue"*, or `/plan` ->
+   *"build it"*). Asking a clarifying question never dumps unrequested code into
+   your working tree.
+2. **Skeptical Pre-Implementation `file:line` Validation:** Even after an issue
+   is written (whether by a teammate or an AI session), `planner` treats every
+   open ticket as an **unverified hypothesis**, not a mandate, and treats any
+   implementation hint inside the ticket as a suggestion to test against live
+   code. Before proposing edits, it reads the real `file:line` definitions,
+   callers, error sentinels, and tests:
+   - Confirms the gap still exists on current `main` (catching already-fixed or
+     misdiagnosed issues before writing wasted code).
+   - Verifies exact struct fields, mutex scope, and route patterns (for example,
+     checking `examples/go-app/internal/shortener/shortener.go` line-by-line to
+     see how `MemoryStore` stores URLs and how `NewHandler` dispatches `GET
+     /{code}`) so the plan cites real symbols and seams rather than guessed
+     function names.
+
 <div class="bp-compare">
   <div class="bp-compare-card is-bad">
     <div class="bp-compare-head">
@@ -155,10 +183,21 @@ prompt. Each installed [skill](/docs/reference/glossary.md#skill) has a short
     `PROJ-123`.)*
 
     **What you should see:** Even when an AI helped draft the issue, `planner`
-    treats it as a **hypothesis**: verifying every assumption against
-    `shortener.go` (`file:line`), recommending a lazy expiration check via an
-    injectable clock seam instead of a background goroutine, and breaking the
-    work into two small testable steps **without modifying a single file yet**.
+    treats it as a **hypothesis**:
+    - Verifies every assumption against live `file:line` references in
+      `examples/go-app/internal/shortener/shortener.go` and `shortener_test.go`
+      (confirming how `MemoryStore` guards reads/writes, where `ErrNotFound` is
+      mapped to HTTP status codes, and which public handler seams already
+      exist).
+    - Recommends a lazy expiration check via an injectable clock seam (`now
+      func() time.Time`) instead of a background goroutine, preserving expired
+      entries so final click totals survive.
+    - Breaks the work into two small testable slices **without modifying a
+      single file yet** (honoring *Questions Authorize Reads, Commands Authorize
+      Writes* until you explicitly tell Step 3 to build Slice 1).
+    - Lets you ask follow-up questions freely (*"Would `GET /stats` collide with
+      a 6-character short code?"*) knowing the turn will end with a read-only
+      answer rather than premature edits.
 
 {{< /steps >}}
 
