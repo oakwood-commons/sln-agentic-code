@@ -6,7 +6,7 @@
 #   scafctl run action go-ci
 #   scafctl run action docs-build
 #   scafctl run action docs-serve
-#   scafctl run action configure-github -r owner=oakwood-commons -r repo=sln-agentic-code
+#   scafctl run action configure-github owner=oakwood-commons repo=sln-agentic-code
 
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -74,9 +74,7 @@ spec:
           - provider: parameter
             inputs:
               key: hugo_version
-          - provider: static
-            inputs:
-              value: "0.155.2"
+              default: "0.155.2"
 
     gh_version:
       description: Pinned GitHub CLI version installed into .tool/bin when missing
@@ -86,9 +84,7 @@ spec:
           - provider: parameter
             inputs:
               key: gh_version
-          - provider: static
-            inputs:
-              value: "2.106.0"
+              default: "2.106.0"
 
     owner:
       description: GitHub repository owner for configure-github
@@ -98,9 +94,7 @@ spec:
           - provider: parameter
             inputs:
               key: owner
-          - provider: static
-            inputs:
-              value: "oakwood-commons"
+              default: "oakwood-commons"
 
     repo:
       description: GitHub repository name for configure-github
@@ -110,9 +104,7 @@ spec:
           - provider: parameter
             inputs:
               key: repo
-          - provider: static
-            inputs:
-              value: "sln-agentic-code"
+              default: "sln-agentic-code"
 
     required_approvals:
       description: Required PR approvals on main for configure-github (1 for org teams, 0 for solo)
@@ -122,16 +114,29 @@ spec:
           - provider: parameter
             inputs:
               key: required_approvals
-          - provider: static
-            inputs:
-              value: 1
+              default: 1
 
   workflow:
     actions:
+      install-go-ci-tools:
+        displayName: Install Go CI Tools
+        description: Install Go 1.26+, golangci-lint, and gosec via ci/go-ci/actions.yaml composition
+        provider: solution
+        timeout: 10m
+        inputs:
+          source: "./ci/go-ci/actions.yaml"
+          actions:
+            - install-tools
+          inputs:
+            tools_bin:
+              rslvr: tools_bin
+
       install-tools:
         displayName: Install Repo & CI Tools
         description: Install Hugo extended, gh, Go 1.26+, golangci-lint, and gosec across Linux, macOS, and Windows
         provider: exec
+        dependsOn:
+          - install-go-ci-tools
         timeout: 10m
         inputs:
           passthrough: true
@@ -252,33 +257,43 @@ spec:
               )
             fi
 
-            scafctl run action install-tools -f ./ci/go-ci/actions.yaml -r "tools_bin=${TOOLS_BIN}"
-
       go-ci:
         displayName: Go Sample App CI
-        description: Run the portable Go CI workflow against examples/go-app and check repo readiness
-        provider: exec
+        description: Run the portable Go CI workflow against examples/go-app via native solution composition
+        provider: solution
         dependsOn:
           - install-tools
         timeout: 10m
+        inputs:
+          source: "./ci/go-ci/actions.yaml"
+          actions:
+            - ci
+          inputs:
+            workdir: examples/go-app
+            tools_bin:
+              rslvr: tools_bin
+            build_pkg: ./cmd/shorty
+            output_bin:
+              expr: '"../../dist/shorty" + (_.platform.os == "windows" ? ".exe" : "")'
+
+      smoke-shorty:
+        displayName: Smoke-Test Built shorty Binary
+        description: Verify the compiled shorty CLI binary prints usage cleanly
+        provider: exec
+        dependsOn:
+          - go-ci
+        timeout: 1m
         inputs:
           passthrough: true
           env:
             TARGET_OS:
               expr: "_.platform.os"
-            TOOLS_BIN:
-              rslvr: tools_bin
           command: |
             set -e
             EXE_EXT=""
             if [ "$TARGET_OS" = "windows" ]; then
               EXE_EXT=".exe"
             fi
-            scafctl run action ci -f ./ci/go-ci/actions.yaml \
-              -r workdir=examples/go-app \
-              -r "tools_bin=${TOOLS_BIN}" \
-              -r build_pkg=./cmd/shorty \
-              -r "output_bin=../../dist/shorty${EXE_EXT}"
             "./dist/shorty${EXE_EXT}" -h
 
       lint-solutions:
@@ -290,9 +305,9 @@ spec:
           passthrough: true
           command: |
             set -e
-            scafctl lint -f ./actions.yaml
-            scafctl lint -f ./ci/go-ci/actions.yaml
-            scafctl lint -f ./scafctl/solution.yaml
+            scafctl validate --strict -f ./actions.yaml
+            scafctl validate --strict -f ./ci/go-ci/actions.yaml
+            scafctl validate --strict -f ./scafctl/solution.yaml
             if [ "$(cat ./ci/go-ci/actions.yaml)" != "$(cat ./scafctl/go-ci/actions.yaml)" ]; then
               echo "ci/go-ci/actions.yaml and scafctl/go-ci/actions.yaml are out of sync" >&2
               exit 1
@@ -316,7 +331,7 @@ spec:
                   ;;
               esac
             done
-            scafctl package solution -f ./scafctl/solution.yaml --dry-run --skip-tests --no-vendor
+            scafctl package solution -f ./scafctl/solution.yaml --dry-run --skip-tests
 
       test-solutions:
         displayName: Functional Tests (scafctl)
@@ -329,9 +344,9 @@ spec:
           passthrough: true
           command: |
             set -e
-            scafctl test functional -f ./actions.yaml
-            scafctl test functional -f ./ci/go-ci/actions.yaml
-            scafctl test functional -f ./scafctl/solution.yaml
+            scafctl test -f ./actions.yaml
+            scafctl test -f ./ci/go-ci/actions.yaml
+            scafctl test -f ./scafctl/solution.yaml
 
       docs-build:
         displayName: Build Hugo Docs
@@ -400,31 +415,27 @@ spec:
         displayName: Configure GitHub Repository Settings
         description: Apply preferred oakwood-commons merge, DCO, signed-commit, Copilot review, and Pages rulesets
         explicit: true
-        provider: exec
+        provider: solution
         timeout: 3m
         inputs:
-          passthrough: true
-          env:
-            GH_OWNER:
+          source: "./scafctl/solution.yaml"
+          actions:
+            - configure-github
+          inputs:
+            owner:
               rslvr: owner
-            GH_REPO:
+            repo:
               rslvr: repo
-            REQ_APPROVALS:
-              expr: "string(_.required_approvals)"
-          command: |
-            scafctl run solution -f ./scafctl/solution.yaml \
-              --action configure-github \
-              -r "owner=${GH_OWNER}" \
-              -r "repo=${GH_REPO}" \
-              -r "required_approvals=${REQ_APPROVALS}" \
-              -r enable_pages=true
+            required_approvals:
+              rslvr: required_approvals
+            enable_pages: true
 
       ci:
         displayName: Full Repository CI
-        description: Run Go CI, scafctl lint/functional tests, and Hugo static site build
+        description: Run Go CI, scafctl validate/functional tests, and Hugo static site build
         provider: static
         dependsOn:
-          - go-ci
+          - smoke-shorty
           - test-solutions
           - docs-build
         inputs:
@@ -447,3 +458,15 @@ spec:
             message: Default Hugo version should be 0.155.2
           - expression: '__output.gh_version == "2.106.0"'
             message: Default GitHub CLI version should be 2.106.0
+
+      dry-run-composed-ci:
+        description: Verify root repository actions compose ci/go-ci and scafctl/solution.yaml cleanly in dry-run mode
+        files:
+          - ci/go-ci/
+          - scafctl/
+        command: [run, solution]
+        args: [--dry-run, -o, json]
+        exitCode: 0
+        assertions:
+          - expression: "__output.dryRun == true"
+            message: Root solution dry-run should report dryRun=true

@@ -27,7 +27,7 @@ jobs:
     name: Go CI
     runs-on: ubuntu-latest
     env:
-      SCAFCTL_VERSION: "0.47.0"
+      SCAFCTL_VERSION: "0.49.0"
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -57,16 +57,17 @@ jobs:
             *) echo "Unsupported RUNNER_ARCH: ${RUNNER_ARCH}" >&2; exit 1 ;;
           esac
 
+          VER="${SCAFCTL_VERSION#v}"
           if [ "${RUNNER_OS}" = "Windows" ]; then
             BIN_NAME="scafctl.exe"
-            ARCHIVE="scafctl_${SCAFCTL_VERSION}_Windows_${SCAFCTL_ARCH}.zip"
+            ARCHIVE="scafctl_${VER}_Windows_${SCAFCTL_ARCH}.zip"
           else
             BIN_NAME="scafctl"
-            ARCHIVE="scafctl_${SCAFCTL_VERSION}_${RUNNER_OS}_${SCAFCTL_ARCH}.tar.gz"
+            ARCHIVE="scafctl_${VER}_${RUNNER_OS}_${SCAFCTL_ARCH}.tar.gz"
           fi
 
           if [ ! -x "${TOOLS_BIN}/${BIN_NAME}" ]; then
-            URL="https://github.com/oakwood-commons/scafctl/releases/download/v${SCAFCTL_VERSION}/${ARCHIVE}"
+            URL="https://github.com/oakwood-commons/scafctl/releases/download/v${VER}/${ARCHIVE}"
             (
               TMP_DIR="$(mktemp -d)"
               trap 'rm -rf "$TMP_DIR"' EXIT
@@ -85,6 +86,6 @@ jobs:
       - name: Run portable Go CI via scafctl
         run: |
           scafctl run action ci -f ./ci/go-ci/actions.yaml \
-            -r workdir=. \
-            -r build_pkg=./... \
-            -r min_coverage=70
+            workdir=. \
+            build_pkg=./... \
+            min_coverage=70

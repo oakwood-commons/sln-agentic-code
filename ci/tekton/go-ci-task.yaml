@@ -56,7 +56,7 @@ spec:
     - name: scafctl-version
       type: string
       description: Release version of oakwood-commons/scafctl (without leading v) to install when not pre-baked
-      default: "0.47.0"
+      default: "0.49.0"
     - name: go-image
       type: string
       description: Container image providing Go, git, curl, and tar
@@ -122,11 +122,11 @@ spec:
         fi
 
         scafctl run action ci -f "$ACTIONS_FILE" \
-          -r "workdir=${WORKDIR}" \
-          -r "tools_bin=${TOOLS_BIN}" \
-          -r "build_pkg=${BUILD_PKG}" \
-          -r "min_coverage=${MIN_COVERAGE}" \
-          -r "go_version=${GO_VERSION}" \
-          -r "race=${ENABLE_RACE}" \
-          -r "run_lint=${RUN_LINT}" \
-          -r "run_gosec=${RUN_GOSEC}"
+          "workdir=${WORKDIR}" \
+          "tools_bin=${TOOLS_BIN}" \
+          "build_pkg=${BUILD_PKG}" \
+          "min_coverage=${MIN_COVERAGE}" \
+          "go_version=${GO_VERSION}" \
+          "race=${ENABLE_RACE}" \
+          "run_lint=${RUN_LINT}" \
+          "run_gosec=${RUN_GOSEC}"

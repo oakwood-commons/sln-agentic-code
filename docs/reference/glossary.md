@@ -30,10 +30,11 @@ surfaces missing decisions before code is written.
 ## Deterministic Tools {#deterministic}
 
 Traditional developer tools (`go test -race`, `gofmt`, `golangci-lint`, `gosec`,
-and `scafctl lint`) that always produce the exact same pass/fail result for the
-same input. Because AI models are probabilistic (they predict plausible text),
-giving them deterministic tools lets the AI test its ideas against reality, see
-exact compiler or test failures, and try again just like a human developer does.
+and `scafctl validate`) that always produce the exact same pass/fail result for
+the same input. Because AI models are probabilistic (they predict plausible
+text), giving them deterministic tools lets the AI test its ideas against
+reality, see exact compiler or test failures, and try again just like a human
+developer does.
 
 ---
 
@@ -68,23 +69,29 @@ packaged natively for **Linux, macOS, and Windows** (`amd64` and `arm64`) with
 an embedded cross-platform POSIX shell so every action runs identically on all
 three OSes without Git Bash or WSL. Across this guide it handles three jobs:
 1. **Safe environment, toolchain & repo setup (`scafctl run solution agentic-code`):**
-   Installs starter skills, subagents, and commands into OpenCode
-   (`~/.config/opencode/`), Antigravity (`~/.gemini/config/` via
-   `-r harness=agy`, automatically generating the companion skills `agy` needs
-   for agents and commands), or both (`-r harness=both`); uses multi-step
-   resolvers and CEL (`map.merge`, `json.unmarshal`, `json.marshalPretty`) to
-   non-destructively merge `workflow-policy.md`, `scafctl` MCP, and safety
-   permissions into existing config files (with `.bak` backups); verifies or
-   installs Go 1.26+ without admin rights (`--action install-go`); scaffolds
-   repo contracts (`--action init-repo`); and configures GitHub rulesets
-   idempotently (`--action configure-github`).
-2. **Portable [deterministic](#deterministic) CI (`scafctl run action ci`):**
-   Executes one cross-platform action [DAG](#dag) (`gofmt`, `go vet`,
+   Pins multi-platform provider digests in `solution.lock`; installs starter
+   skills, subagents, and commands into OpenCode (`~/.config/opencode/`),
+   Antigravity (`~/.gemini/config/` via `harness=agy`, automatically generating
+   the companion skills `agy` needs for agents and commands), or both
+   (`harness=both`); uses multi-step resolvers and CEL (`map.merge`,
+   `json.unmarshal`, `json.marshalPretty`) to non-destructively merge
+   `workflow-policy.md`, `scafctl` MCP, and safety permissions into existing
+   config files (with `.bak` backups); verifies or installs Go 1.26+ without
+   admin rights (`-a install-go`); scaffolds repo contracts and CI wrappers via
+   `go-template` and `file` `write`/`merge` (`-a init-repo`); bakes daemonless
+   OCI CI container images (`-a bake-ci-image`); and configures GitHub rulesets
+   idempotently (`-a configure-github`).
+2. **Portable [deterministic](#deterministic) CI (`scafctl run action ci` & `-a go-ci`):**
+   Composes reusable child workflows natively via `provider: solution` and
+   executes one cross-platform action [DAG](#dag) (`gofmt`, `go vet`,
    `golangci-lint`, `gosec`, `go test -race`, `go build`) identically across
    Linux, macOS, Windows, GitHub Actions, and Tekton.
-3. **Live schema validation via [MCP](#mcp) (`scafctl mcp serve`):** Gives AI
-   assistants live schema lookup, CEL/Go-template evaluation, and dry-run
-   previews so they never guess YAML fields from memory.
+3. **Live schema validation via [MCP](#mcp) (`scafctl mcp serve` & `scafctl mcp init`):**
+   Gives AI assistants live schema lookup, single-resolver pipeline debugging
+   (`preview_resolvers` with `resolver`), nested WhatIf previews
+   (`dry_run_solution` with `actions`), metadata-only secret discovery
+   (`secrets_list`), and bundle verification (`package_solution`) so they never
+   guess YAML fields from memory.
 
 ---
 

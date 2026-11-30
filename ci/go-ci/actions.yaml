@@ -2,9 +2,10 @@
 #
 # Usage:
 #   scafctl run action install-tools -f ci/go-ci/actions.yaml
-#   scafctl run action ci -f ci/go-ci/actions.yaml -r workdir=examples/go-app
-#   scafctl run action lint test -f ci/go-ci/actions.yaml -r workdir=examples/go-app
-#   scafctl test functional -f ci/go-ci/actions.yaml
+#   scafctl run action ci -f ci/go-ci/actions.yaml workdir=examples/go-app
+#   scafctl run action lint test -f ci/go-ci/actions.yaml workdir=examples/go-app
+#   scafctl validate -f ci/go-ci/actions.yaml
+#   scafctl test -f ci/go-ci/actions.yaml
 
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -59,9 +60,7 @@ spec:
           - provider: parameter
             inputs:
               key: workdir
-          - provider: static
-            inputs:
-              value: "."
+              default: "."
 
     tools_bin:
       description: Directory where missing CI tools (go, golangci-lint, gosec) are installed
@@ -88,9 +87,7 @@ spec:
           - provider: parameter
             inputs:
               key: go_version
-          - provider: static
-            inputs:
-              value: "1.26.11"
+              default: "1.26.11"
 
     golangci_lint_version:
       description: Pinned golangci-lint version (without leading v)
@@ -100,9 +97,7 @@ spec:
           - provider: parameter
             inputs:
               key: golangci_lint_version
-          - provider: static
-            inputs:
-              value: "2.15.0"
+              default: "2.15.0"
 
     gosec_version:
       description: Pinned gosec version (without leading v)
@@ -112,9 +107,7 @@ spec:
           - provider: parameter
             inputs:
               key: gosec_version
-          - provider: static
-            inputs:
-              value: "2.30.0"
+              default: "2.30.0"
 
     race:
       description: Enable the Go race detector during test runs when supported
@@ -124,9 +117,7 @@ spec:
           - provider: parameter
             inputs:
               key: race
-          - provider: static
-            inputs:
-              value: true
+              default: true
 
     run_lint:
       description: Run golangci-lint static analysis
@@ -136,9 +127,7 @@ spec:
           - provider: parameter
             inputs:
               key: run_lint
-          - provider: static
-            inputs:
-              value: true
+              default: true
 
     run_gosec:
       description: Run gosec static security analysis
@@ -148,9 +137,7 @@ spec:
           - provider: parameter
             inputs:
               key: run_gosec
-          - provider: static
-            inputs:
-              value: true
+              default: true
 
     min_coverage:
       description: Minimum total statement coverage percentage (0 disables the threshold)
@@ -160,9 +147,7 @@ spec:
           - provider: parameter
             inputs:
               key: min_coverage
-          - provider: static
-            inputs:
-              value: 70
+              default: 70
       validate:
         with:
           - provider: validation
@@ -178,9 +163,7 @@ spec:
           - provider: parameter
             inputs:
               key: build_pkg
-          - provider: static
-            inputs:
-              value: "./..."
+              default: "./..."
 
     output_bin:
       description: Optional output binary path for go build -o (empty builds without writing a binary)
@@ -190,9 +173,7 @@ spec:
           - provider: parameter
             inputs:
               key: output_bin
-          - provider: static
-            inputs:
-              value: ""
+              default: ""
 
   workflow:
     actions:

@@ -38,20 +38,21 @@ definitions (`ci/`), and runnable sample Go module (`examples/go-app/`) under
 
 ## Build, Test & Lint (`scafctl` Actions)
 
-Root [`actions.yaml`](actions.yaml) is auto-discovered by `scafctl`:
+Root [`actions.yaml`](actions.yaml) is auto-discovered by `scafctl` (inspect
+available parameters and actions anytime with `scafctl get solution . --usage`):
 
 ~~~shell
 # Install or verify required tools (hugo, gh, go, golangci-lint, gosec) across Linux/macOS/Windows
 scafctl run action install-tools
 
-# Run full repository verification (Go CI on examples/go-app + scafctl lint & tests + Hugo build)
+# Run full repository verification (Go CI on examples/go-app + scafctl validate/tests + Hugo build)
 scafctl run action ci
 
-# Lint and run functional tests across all repository scafctl solutions
+# Validate and run functional tests across all repository scafctl solutions
 scafctl run action lint-solutions
 scafctl run action test-solutions
 
-# Run Go CI against examples/go-app via the root shorthand
+# Run Go CI against examples/go-app via native provider:solution composition
 scafctl run action go-ci
 
 # Build Hugo documentation site into ./public
@@ -61,10 +62,10 @@ scafctl run action docs-build
 scafctl run action docs-serve
 
 # Configure GitHub repository settings & rulesets idempotently
-scafctl run action configure-github -r owner=oakwood-commons -r repo=sln-agentic-code
+scafctl run action configure-github owner=oakwood-commons repo=sln-agentic-code
 
 # Run portable Go CI directly against examples/go-app
-scafctl run action ci -f ci/go-ci/actions.yaml -r workdir=examples/go-app
+scafctl run action ci -f ci/go-ci/actions.yaml workdir=examples/go-app
 ~~~
 
 ## Go Conventions (`examples/go-app/`)
@@ -80,12 +81,17 @@ scafctl run action ci -f ci/go-ci/actions.yaml -r workdir=examples/go-app
 ## `scafctl` Authoring & MCP Truth Source
 
 - Consult `scafctl mcp serve` tools (`explain_kind`, `get_provider_schema`,
-  `lint_solution`, `preview_action`, `validate_expression`) rather than
-  inventing YAML fields.
+  `lint_solution`, `preview_resolvers` with `resolver`, `dry_run_solution` with
+  `actions` and nested child plans, `package_solution`, `secrets_list`, and
+  `validate_expression`) rather than inventing YAML fields.
+- Set static parameter defaults directly via `parameter.inputs.default`
+  (`prefer-parameter-default`), and compose child workflows with `provider:
+  solution` instead of shelling out to `scafctl` subprocesses.
 - Every `scafctl` solution/action file (`actions.yaml`, `ci/go-ci/actions.yaml`,
-  `scafctl/solution.yaml`) must pass `scafctl lint -f <file>`,
-  `scafctl test functional -f <file>`, and (for `scafctl/solution.yaml`)
-  `scafctl package solution -f ./scafctl/solution.yaml --dry-run --no-vendor`.
+  `scafctl/solution.yaml`) must pass `scafctl validate --strict -f <file>`,
+  `scafctl test -f <file>`, and (for `scafctl/solution.yaml` with committed
+  multi-platform `scafctl/solution.lock`)
+  `scafctl package solution -f ./scafctl/solution.yaml --dry-run`.
 
 ## Markdown & Publish Hygiene
 
