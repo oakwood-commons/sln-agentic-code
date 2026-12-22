@@ -4,33 +4,41 @@ on:
   push:
     tags: ["v*"]
 
-permissions:
-  contents: read
+permissions: {}
 
 defaults:
   run:
     shell: bash
 
+env:
+  SCAFCTL_VERSION: "0.49.0"
+  SOLUTION_NAME: "agentic-code"
+  CATALOG_REGISTRY: "oci://ghcr.io/oakwood-commons"
+
 jobs:
-  publish:
-    name: Verify, Package & Push Solution to GHCR
+  verify:
+    name: Verify
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     permissions:
-      contents: write
-      packages: write
-    outputs:
-      image_ref: ${{ steps.push.outputs.image_ref }}
-    env:
-      SCAFCTL_VERSION: "0.49.0"
-      SOLUTION_NAME: "agentic-code"
-      CATALOG_REGISTRY: "ghcr.io/oakwood-commons"
+      contents: read
     steps:
+      - name: Validate release tag
+        run: |
+          set -euo pipefail
+          if [[ ! "${GITHUB_REF}" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid release tag ref '${GITHUB_REF}': expected refs/tags/vX.Y.Z or refs/tags/vX.Y.Z-prerelease."
+            exit 1
+          fi
+
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up Go
+        # zizmor: ignore[cache-poisoning] verify job is read-only and publishes no artifacts
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: examples/go-app/go.mod
@@ -38,70 +46,314 @@ jobs:
           cache-dependency-path: site/go.sum
 
       - name: Install scafctl
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          TOOLS_BIN="${GITHUB_WORKSPACE}/.tool/bin"
-          mkdir -p "$TOOLS_BIN"
-          echo "$TOOLS_BIN" >> "$GITHUB_PATH"
+
           VER="${SCAFCTL_VERSION#v}"
           ARCHIVE="scafctl_${VER}_Linux_x86_64.tar.gz"
-          URL="https://github.com/oakwood-commons/scafctl/releases/download/v${VER}/${ARCHIVE}"
+          CHECKSUMS="scafctl_${VER}_SHA256SUMS"
+
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "${TMP_DIR}"' EXIT
+
+          gh release download "v${VER}" \
+            --repo oakwood-commons/scafctl \
+            --pattern "${ARCHIVE}" \
+            --pattern "${CHECKSUMS}" \
+            --dir "${TMP_DIR}"
+
+          if [[ ! -s "${TMP_DIR}/${ARCHIVE}" || ! -s "${TMP_DIR}/${CHECKSUMS}" ]]; then
+            echo "::error::Downloaded scafctl release archive or checksum file is missing or empty."
+            exit 1
+          fi
+
           (
-            TMP_DIR="$(mktemp -d)"
-            trap 'rm -rf "$TMP_DIR"' EXIT
-            curl -fsSL "$URL" -o "${TMP_DIR}/${ARCHIVE}"
-            tar -xzf "${TMP_DIR}/${ARCHIVE}" -C "$TMP_DIR"
-            cp "${TMP_DIR}/scafctl" "${TOOLS_BIN}/scafctl"
-            chmod +x "${TOOLS_BIN}/scafctl"
+            cd "${TMP_DIR}"
+            awk -v f="${ARCHIVE}" '$2 == f { print; found=1 } END { if (!found) exit 1 }' "${CHECKSUMS}" | sha256sum -c -
           )
 
-      - name: Run full repository CI before publishing
+          tar -xzf "${TMP_DIR}/${ARCHIVE}" -C "${TMP_DIR}"
+          sudo install -m 0755 "${TMP_DIR}/scafctl" /usr/local/bin/scafctl
+          scafctl version
+
+      - name: Run full repository CI
         run: scafctl run action ci
 
-      - name: Log in to GHCR
+  publish:
+    name: Publish, Sign & Release
+    runs-on: ubuntu-latest
+    needs: [verify]
+    timeout-minutes: 25
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+    steps:
+      - name: Validate release tag
+        run: |
+          set -euo pipefail
+          if [[ ! "${GITHUB_REF}" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid release tag ref '${GITHUB_REF}': expected refs/tags/vX.Y.Z or refs/tags/vX.Y.Z-prerelease."
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install scafctl
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          VER="${SCAFCTL_VERSION#v}"
+          ARCHIVE="scafctl_${VER}_Linux_x86_64.tar.gz"
+          CHECKSUMS="scafctl_${VER}_SHA256SUMS"
+
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "${TMP_DIR}"' EXIT
+
+          gh release download "v${VER}" \
+            --repo oakwood-commons/scafctl \
+            --pattern "${ARCHIVE}" \
+            --pattern "${CHECKSUMS}" \
+            --dir "${TMP_DIR}"
+
+          if [[ ! -s "${TMP_DIR}/${ARCHIVE}" || ! -s "${TMP_DIR}/${CHECKSUMS}" ]]; then
+            echo "::error::Downloaded scafctl release archive or checksum file is missing or empty."
+            exit 1
+          fi
+
+          (
+            cd "${TMP_DIR}"
+            awk -v f="${ARCHIVE}" '$2 == f { print; found=1 } END { if (!found) exit 1 }' "${CHECKSUMS}" | sha256sum -c -
+          )
+
+          tar -xzf "${TMP_DIR}/${ARCHIVE}" -C "${TMP_DIR}"
+          sudo install -m 0755 "${TMP_DIR}/scafctl" /usr/local/bin/scafctl
+          scafctl version
+
+      - name: Install Cosign
+        # Pin cosign v2.6.x to match scafctl's cosign/v2 signature verifier.
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: "v2.6.3"
+
+      - name: Install crane
+        uses: imjasonh/setup-crane@feee3b6bb0d4c68370f256a4502498c9227e5c6b # v0.7
+
+      - name: Log in to GitHub Container Registry
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
-          password: ${{ secrets.CATALOG_PUSH_TOKEN || secrets.GITHUB_TOKEN }}
+          password: ${{ github.token }}
 
-      - name: Package and push solution to GHCR catalog
+      - name: Verify Docker config authentication
+        run: |
+          set -euo pipefail
+          if ! jq -e '.auths["ghcr.io"].auth | type == "string" and length > 0' "${HOME}/.docker/config.json" >/dev/null 2>&1; then
+            echo "::error::Expected ghcr.io credentials in ${HOME}/.docker/config.json after docker/login-action."
+            exit 1
+          fi
+
+      - name: Package and push solution to OCI registry
         id: push
         run: |
           set -euo pipefail
-          VERSION="${GITHUB_REF_NAME#v}"
-          scafctl package solution -f ./scafctl/solution.yaml \
+
+          VERSION="${GITHUB_REF#refs/tags/v}"
+          IMAGE_REPO="ghcr.io/oakwood-commons/solutions/${SOLUTION_NAME}"
+
+          BUILD_JSON="$(scafctl package solution \
+            -f ./scafctl/solution.yaml \
             --name "${SOLUTION_NAME}" \
             --version "${VERSION}" \
-            --force
-          scafctl catalog push "${SOLUTION_NAME}@${VERSION}" \
-            -c "${CATALOG_REGISTRY}" \
-            --force
-          scafctl catalog index push -c "${CATALOG_REGISTRY}"
+            --no-cache \
+            --force \
+            -o json)"
+          printf '%s\n' "${BUILD_JSON}"
 
-          DIGEST="$(scafctl catalog inspect "${SOLUTION_NAME}@${VERSION}" --catalog "${CATALOG_REGISTRY}" -o json | jq -r '.digest')"
-          if [ -z "$DIGEST" ] || [ "$DIGEST" = "null" ]; then
-            echo "Failed to resolve pushed OCI digest for ${SOLUTION_NAME}@${VERSION}" >&2
+          FILE_COUNT="$(jq -r '.bundle.fileCount // 0' <<< "${BUILD_JSON}")"
+          if [[ "${FILE_COUNT}" -lt 1 ]]; then
+            echo "::error::Solution bundle contains ${FILE_COUNT} files."
             exit 1
           fi
-          IMAGE_REF="${CATALOG_REGISTRY}/solutions/${SOLUTION_NAME}@${DIGEST}"
-          echo "Published ${IMAGE_REF}"
-          echo "image_ref=${IMAGE_REF}" >> "$GITHUB_OUTPUT"
+
+          scafctl catalog push solution \
+            "${SOLUTION_NAME}@${VERSION}" \
+            --catalog "${CATALOG_REGISTRY}" \
+            --force
+
+          DIGEST="$(crane digest "${IMAGE_REPO}:${VERSION}")"
+          if [[ ! "${DIGEST}" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+            echo "::error::Unexpected digest from crane for ${IMAGE_REPO}:${VERSION}: ${DIGEST}"
+            exit 1
+          fi
+
+          ARTIFACT_REF="${IMAGE_REPO}@${DIGEST}"
+          echo "Published ${ARTIFACT_REF}"
+          echo "artifact_ref=${ARTIFACT_REF}" >> "${GITHUB_OUTPUT}"
+
+      - name: Sign and verify OCI artifact (keyless)
+        env:
+          ARTIFACT_REF: ${{ steps.push.outputs.artifact_ref }}
+        run: |
+          set -euo pipefail
+
+          cosign sign --yes "${ARTIFACT_REF}"
+
+          cosign verify \
+            --certificate-identity-regexp "^https://github\.com/oakwood-commons/sln-agentic-code/\.github/workflows/release\.yml@refs/tags/v.+" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            --certificate-github-workflow-repository "oakwood-commons/sln-agentic-code" \
+            --certificate-github-workflow-ref "${GITHUB_REF}" \
+            "${ARTIFACT_REF}"
+
+      - name: Refresh catalog index
+        if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '-')
+        run: |
+          set -euo pipefail
+
+          delays=(2 6 14)
+          attempt=0
+          while true; do
+            attempt=$((attempt + 1))
+            if OUTPUT="$(scafctl catalog index push --catalog "${CATALOG_REGISTRY}" 2>&1)"; then
+              echo "${OUTPUT}"
+              if echo "${OUTPUT}" | grep -qiE '(fall(ing)? back|stale|enumerat|list.*(401|403|fail|error|warn))'; then
+                echo "::warning::scafctl catalog index push reported a possible package enumeration or fallback warning; verifying published catalog-index next."
+              fi
+              break
+            fi
+
+            echo "${OUTPUT}" >&2
+            if echo "${OUTPUT}" | grep -qiE '(403|forbidden|denied|unauthorized)'; then
+              echo "::error::Permission denied pushing catalog-index (HTTP 403). Grant this repository Write access under Manage Actions access: https://github.com/orgs/oakwood-commons/packages/container/package/catalog-index/settings"
+              exit 1
+            fi
+
+            if [[ "${attempt}" -gt "${#delays[@]}" ]]; then
+              echo "::error::Failed to push catalog index after ${attempt} attempts."
+              exit 1
+            fi
+
+            delay="${delays[$((attempt - 1))]}"
+            echo "::warning::catalog index push attempt ${attempt} failed; retrying in ${delay}s..."
+            sleep "${delay}"
+          done
+
+      - name: Verify published catalog index
+        if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '-')
+        run: |
+          set -euo pipefail
+
+          VERSION="${GITHUB_REF#refs/tags/v}"
+          delays=(2 5 10)
+          attempt=0
+          last_reason=""
+
+          while true; do
+            attempt=$((attempt + 1))
+            last_reason=""
+
+            if INDEX_JSON="$(scafctl catalog index show --catalog "${CATALOG_REGISTRY}" -o json)"; then
+              if jq -e 'type == "array"' >/dev/null 2>&1 <<< "${INDEX_JSON}"; then
+                LATEST_VERSION="$(jq -r --arg name "${SOLUTION_NAME}" '([.[] | select(type == "object" and .kind == "solution" and .name == $name) | .latestVersion | select(type == "string" and length > 0)][0] // "")' <<< "${INDEX_JSON}")"
+
+                if [[ -z "${LATEST_VERSION}" ]]; then
+                  last_reason="entry solution/${SOLUTION_NAME} is missing or has an empty latestVersion"
+                else
+                  rc=0
+                  VERSION="${VERSION}" LATEST_VERSION="${LATEST_VERSION}" python3 - <<'PYEOF' || rc=$?
+          import os
+          import re
+          import sys
+
+          SEMVER_RE = re.compile(
+              r"^([0-9]+)\.([0-9]+)\.([0-9]+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$"
+          )
+
+
+          def parse_semver(raw: str):
+              m = SEMVER_RE.match(raw)
+              if not m:
+                  return None
+              return (int(m.group(1)), int(m.group(2)), int(m.group(3))), m.group(4)
+
+
+          def cmp_semver(a, b) -> int:
+              if a[0] != b[0]:
+                  return -1 if a[0] < b[0] else 1
+              if a[1] is None and b[1] is None:
+                  return 0
+              if a[1] is None:
+                  return 1
+              if b[1] is None:
+                  return -1
+              pa, pb = a[1].split("."), b[1].split(".")
+              for ia, ib in zip(pa, pb):
+                  if ia == ib:
+                      continue
+                  na, nb = ia.isdigit(), ib.isdigit()
+                  if na and nb:
+                      vi, vj = int(ia), int(ib)
+                      if vi != vj:
+                          return -1 if vi < vj else 1
+                      continue
+                  if na != nb:
+                      return -1 if na else 1
+                  return -1 if ia < ib else 1
+              return -1 if len(pa) < len(pb) else (1 if len(pa) > len(pb) else 0)
+
+
+          latest_raw = os.environ["LATEST_VERSION"]
+          target_raw = os.environ["VERSION"]
+          latest = parse_semver(latest_raw)
+          target = parse_semver(target_raw)
+          if latest is None or target is None:
+              sys.stderr.write(
+                  f"Unable to parse semver: latestVersion={latest_raw!r}, version={target_raw!r}\n"
+              )
+              sys.exit(2)
+
+          sys.exit(0 if cmp_semver(latest, target) >= 0 else 1)
+          PYEOF
+                  if [[ "${rc}" -eq 0 ]]; then
+                    echo "Verified catalog-index entry solution/${SOLUTION_NAME}: latestVersion=${LATEST_VERSION} (released ${VERSION})"
+                    exit 0
+                  elif [[ "${rc}" -eq 1 ]]; then
+                    last_reason="published latestVersion is '${LATEST_VERSION}', which is older than released '${VERSION}'"
+                  elif [[ "${rc}" -eq 2 ]]; then
+                    last_reason="published latestVersion '${LATEST_VERSION}' or target '${VERSION}' is not valid semver"
+                  else
+                    last_reason="semver comparison failed with unexpected exit code ${rc}"
+                  fi
+                fi
+              else
+                last_reason="scafctl catalog index show returned non-array or invalid JSON"
+              fi
+            else
+              last_reason="scafctl catalog index show exited non-zero"
+            fi
+
+            if [[ "${attempt}" -gt "${#delays[@]}" ]]; then
+              echo "::error::Published catalog-index at ${CATALOG_REGISTRY} does not reflect solution/${SOLUTION_NAME}@${VERSION} (${last_reason}). GHCR package enumeration likely returned 401/403 and caused 'scafctl catalog index push' to silently fall back to the prior index."
+              exit 1
+            fi
+
+            delay="${delays[$((attempt - 1))]}"
+            echo "::warning::catalog-index verification attempt ${attempt} failed (${last_reason}); retrying in ${delay}s..."
+            sleep "${delay}"
+          done
 
       - name: Create GitHub Release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release create "${GITHUB_REF_NAME}" \
-            --verify-tag \
-            --generate-notes
-
-  sign:
-    name: Sign Solution & SBOM Referrers (Cosign Keyless)
-    needs: [publish]
-    permissions:
-      id-token: write
-      packages: write
-    uses: oakwood-commons/scafctl/.github/workflows/sign-plugin.yml@sign-plugin/v1
-    with:
-      image-ref: ${{ needs.publish.outputs.image_ref }}
+        # zizmor: ignore[superfluous-actions]
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3
+        with:
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref, '-') }}
